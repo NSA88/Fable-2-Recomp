@@ -183,9 +183,14 @@ if(TARGET fable_2_recomp)
                 "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/recomp_patches.stamp"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/codegen.build.stamp"
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/apply_recomp_patches.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/n5_menu.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/n5_particle.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/n5_path.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/n6_menu.py
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/n7_gc.py
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/n7_world_gc.py
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/n7_lookup.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/n7_occlusion.py
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "Applying recomp-level patches to generated code"
         VERBATIM
@@ -504,13 +509,24 @@ if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Release")
     # Stage it under the second name too: --gpu_plugin=xenos-vulkan loads
     # rexgpu-xenos-vulkan.dll and forces the "vulkan" backend
     # (Fable2App::OnPreSetup), while a plain launch stays D3D12 ("any").
-    set(FABLE2_TOOLING_RUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/out/tooling/runtime-sdk/win-amd64/bin")
+    option(FABLE2_STAGE_LOCAL_RUNTIME "Stage locally built ReXGlue runtime and GPU plugin" OFF)
+    if(FABLE2_STAGE_LOCAL_RUNTIME)
+        set(FABLE2_TOOLING_RUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk/out/win-amd64")
+        if(NOT EXISTS "${FABLE2_TOOLING_RUNTIME_DIR}/rexruntime.dll" OR NOT EXISTS "${FABLE2_TOOLING_RUNTIME_DIR}/rexgpu-xenos.dll")
+            message(FATAL_ERROR "Build the local x64 runtime and GPU plugin before staging them")
+        endif()
+        set_property(TARGET fable_2 APPEND PROPERTY LINK_DEPENDS
+            "${FABLE2_TOOLING_RUNTIME_DIR}/rexruntime.dll"
+            "${FABLE2_TOOLING_RUNTIME_DIR}/rexgpu-xenos.dll")
+    else()
+        set(FABLE2_TOOLING_RUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/out/tooling/runtime-sdk/win-amd64/bin")
+    endif()
     if(EXISTS "${FABLE2_TOOLING_RUNTIME_DIR}/rexruntime.dll" AND EXISTS "${FABLE2_TOOLING_RUNTIME_DIR}/rexgpu-xenos.dll")
         add_custom_command(TARGET fable_2 POST_BUILD
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FABLE2_TOOLING_RUNTIME_DIR}/rexruntime.dll" "$<TARGET_FILE_DIR:fable_2>/rexruntime.dll"
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FABLE2_TOOLING_RUNTIME_DIR}/rexgpu-xenos.dll" "$<TARGET_FILE_DIR:fable_2>/rexgpu-xenos.dll"
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FABLE2_TOOLING_RUNTIME_DIR}/rexgpu-xenos.dll" "$<TARGET_FILE_DIR:fable_2>/rexgpu-xenos-vulkan.dll"
-          COMMENT "Staging fresh source-built runtime/plugin (out/tooling/runtime-sdk), also as rexgpu-xenos-vulkan.dll")
+          COMMENT "Staging ReXGlue runtime/plugin from ${FABLE2_TOOLING_RUNTIME_DIR}, also as rexgpu-xenos-vulkan.dll")
     endif()
     # Always stage the ReXGlue runtime/plugin PDBs next to the exe (the
     # runtime is built Release + -g, so these carry full symbols) so the

@@ -213,7 +213,7 @@ static __attribute__((noinline)) void decrement_global_counter(PPCContext& ctx, 
 // Inlined GetTimebase_8221EB58: r11 = mftb (re-read if 0), stored to the guest
 // address in r3; r3 left = 1. Caller sets ctx.lr to the guest return address
 // first (matching the original bl).
-static __attribute__((noinline)) void query_guest_timebase(PPCContext& ctx, uint8_t* base) {
+static inline __attribute__((always_inline)) void query_guest_timebase(PPCContext& ctx, uint8_t* base) {
 	ctx.r11.u64 = REX_QUERY_TIMEBASE();
 	ctx.r10.u64 = __builtin_rotateleft32(ctx.r11.u32, 0);
 	ctx.cr0.compare<int32_t>(ctx.r10.s32, 0, ctx.xer);

@@ -50,37 +50,51 @@ namespace fable2::hotfunc {
 // once per iteration are unaffected. Returns true if it slept; false also
 // when the host has no short sleep (see hotfunc_idle_sleep.h), in which case
 // the caller yields as it always did.
+// Adapted for Windows from darokk/Fable-2-Recomp ab78a1c.
+// Count only work between yields, excluding scheduler delays.
+struct IdleSpinState {
+  std::chrono::steady_clock::time_point end{};
+  uint32_t repeats = 0;
+};
+inline IdleSpinState& GetIdleSpinState() {
+  thread_local IdleSpinState s;
+  return s;
+}
+inline void FinishYield(int32_t sleep_us) {
+  if (sleep_us > 0) GetIdleSpinState().end = std::chrono::steady_clock::now();
+}
 inline bool IdleSpinBackoff(int32_t sleep_us) {
-  using clock = std::chrono::steady_clock;
-  constexpr auto kSpinGap = std::chrono::microseconds(3);
-  constexpr uint32_t kSpinStreak = 1000;
-  static thread_local clock::time_point last{};
-  static thread_local uint32_t streak = 0;
-  const auto now = clock::now();
-  const bool back_to_back = now - last < kSpinGap;
-  last = now;
-  if (!back_to_back) {
-    streak = 0;
+  auto& s = GetIdleSpinState();
+  if (std::chrono::steady_clock::now() - s.end >= std::chrono::microseconds(3)) {
+    s.repeats = 0;
     return false;
   }
-  if (streak < kSpinStreak) {
-    ++streak;
+  if (s.repeats < 500) {
+    ++s.repeats;
     return false;
   }
-  const bool slept = IdleSleepMicros(sleep_us);
-  last = clock::now();  // the sleep itself is not "work"
-  return slept;
+  return IdleSleepMicros(sleep_us);
 }
 
 inline void BatchedYield() {
-  const int32_t idle_sleep_us = fable2::hotfunc::IdleYieldSleepUs();
+  const auto& settings = fable2::config::Get();
+  const int32_t idle_sleep_us = fable2::hotfunc::IdleYieldSleepUs(settings);
   if (idle_sleep_us > 0 && IdleSpinBackoff(idle_sleep_us)) {
     std::atomic_thread_fence(std::memory_order_seq_cst);
+    FinishYield(idle_sleep_us);
     return;
   }
-  const int32_t every = fable2::config::Get().hotfunc_yield_every;
+  const int32_t every = settings.hotfunc_yield_every;
+  // The unbatched path is used by this dual-core build. Never maintain a
+  // per-thread batching counter when every call must yield.
+  if (every == 1) {
+    rex::thread::MaybeYield();
+    FinishYield(idle_sleep_us);
+    return;
+  }
   if (every <= 0) {
     std::atomic_signal_fence(std::memory_order_seq_cst);  // compiler barrier only, no mfence
+    FinishYield(idle_sleep_us);
     return;
   }
   static thread_local uint32_t n = 0;
@@ -92,6 +106,7 @@ inline void BatchedYield() {
     // this just stops the optimizer reordering guest accesses across the point.
     std::atomic_signal_fence(std::memory_order_seq_cst);
   }
+  FinishYield(idle_sleep_us);
 }
 
 }  // namespace fable2::hotfunc

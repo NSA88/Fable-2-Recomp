@@ -6,6 +6,8 @@ leaving definition extraction, validation and the actual rewrites in place.
 from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
+import subprocess
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -192,3 +194,38 @@ def describe_patch_driver():
             assert switch in (tmp_path / f"fable_2_recomp.{partition}.cpp").read_bytes()
         with patch.object(Path, "write_bytes", side_effect=AssertionError("unexpected rewrite")):
             assert driver.main() == 0
+
+
+def describe_full_build():
+    def test_should_require_native_guards_in_a_command_line_build(driver, tmp_path):
+        target = tmp_path / "fable_2_recomp.95.cpp"
+        target.write_bytes(BEFORE)
+        result = subprocess.run(
+            [sys.executable, "-B", driver.__file__, str(tmp_path)],
+            capture_output=True, timeout=30,
+        )
+        assert result.returncode == 1
+        assert b"Missing animation helper" in result.stderr
+        assert target.read_bytes() == BEFORE
+
+    def test_should_run_all_stages_around_the_lua_patches(driver, tmp_path, monkeypatch):
+        (tmp_path / "fable_2_pch.h").write_bytes(BEFORE)
+        (tmp_path / "fable_2_recomp.95.cpp").write_bytes(BEFORE)
+        calls = []
+
+        def observe(name):
+            def record(*args):
+                calls.append(name)
+                return 0
+            return record
+
+        steps = ["apply_n1", "apply_n3_time", "apply_n4_spans", "apply_n4_curve"]
+        for name in ["verify_blend_helpers", "apply_native_loop", *steps]:
+            monkeypatch.setattr(driver, name, observe(name))
+        modules = ["n5_menu", "n5_path", "n5_particle", "n6_menu",
+                   "n7_gc", "n7_world_gc", "n7_lookup", "n7_occlusion"]
+        for name in modules:
+            monkeypatch.setattr(import_module(name), "apply", observe(name))
+        assert driver.main() == 0
+        assert calls == (["verify_blend_helpers"] + ["apply_native_loop"] * len(driver.NATIVE_LOOPS)
+                         + steps + modules)

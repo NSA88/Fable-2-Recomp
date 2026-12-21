@@ -78,7 +78,7 @@ namespace fable2::fitwindow::ui {
 
 namespace detail {
 
-// Use the original walk and its forced layout logging unless explicitly enabled.
+// N7 keeps the original test path available for a direct comparison.
 inline bool FastLayout() {
   static const bool active = [] {
     const char* value = std::getenv("FABLE_N7_MENU");
@@ -138,8 +138,7 @@ inline bool ReadGuestString(uint32_t address, std::string& out) {
 }
 
 // The Lua run in each presentation, after a first line that sets A (window
-// aspect), dx (extra canvas units per side), moveHud, logTree and fastLayout.
-// Lua 5.1. Every Gameface call is wrapped in pcall so a missing element or
+// aspect), dx (extra canvas units per side), moveHud and logTree. Lua 5.1; every Gameface call is wrapped in pcall so a missing element or
 // attribute cannot stop the rest of the presentation's scripts.
 inline constexpr const char kScript[] = R"lua(
 local function out(s) if logTree then pcall(output, "[fitwin] " .. s) end end
@@ -700,6 +699,9 @@ if type(GUI) == "table" and not GUI.fitwinHooked then
     if nativeOnly and math.abs(A - 16/9) >= 0.00005 then
       nativeOnly = false
     end
+    if fastLayout and frames == 1 then
+      pcall(output, "[n7-layout] " .. screen .. (nativeOnly and " native" or " adjusted"))
+    end
     for i = 1, #hudItems do pcall(applyHud, hudItems[i]) end
     pcall(fixMenus)
   end
@@ -802,6 +804,10 @@ inline void OnGamefaceMessage(uint32_t level, uint32_t text) {
   std::string message;
   if (!detail::ReadGuestString(text, message) || message.empty()) return;
   fable2::uievents::OnMessage(message);  // for the console's waitui / boot
+  if (detail::FastLayout() && message.rfind("[n7-layout] ", 0) == 0) {
+    REXLOG_INFO("{}", message);
+    return;
+  }
   if (message.rfind("[fitwin-menu]", 0) == 0) {
     g_menu_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now().time_since_epoch())

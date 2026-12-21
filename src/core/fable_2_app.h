@@ -310,6 +310,14 @@ class Fable2App : public rex::ReXApp {
     fable2::framecapture::DisplayAspectSource().store(&fable2::fitwindow::CurrentAspect);
     // The wheel target hop of direct mouse aim (src/input/mouse_wheel_listener.h).
     fable2::mouseaim::InstallWheelListener(window());
+#ifdef _WIN32
+    if (fable2::padmenu::Enabled() && fable2::config::Get().enable_coop) {
+      fable2::padmenu::Install(window());
+      const auto pair = fable2::padmenu::Choices();
+      REXLOG_INFO("[n7-pads] End active, p1={} p2={}", fable2::padmenu::At(pair, 0),
+                  fable2::padmenu::At(pair, 1));
+    }
+#endif
     // Hero/dog black-texture fix (see plans/hero-dog-texture-readback.md).
     // Approach + guest base 0x12704000 credit just-harry's Unofficial Xenia
     // femtofork for Fable II. readback_resolve_force_addresses is defined in the

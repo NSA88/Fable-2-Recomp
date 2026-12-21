@@ -37,6 +37,14 @@ includes = ["fable2_switch_tables.toml"]
 longjmp_address = 0x82CA9260
 setjmp_address = 0x83000200
 
+# Use the four local register classes selected by Return to Albion's disc build.
+# Keep LR, MSR, integer arguments and nonvolatile registers in the PPC context.
+# These flags belong to [entrypoint], before the first [[entrypoint.midasm_hook]].
+cr_as_local = true
+ctr_as_local = true
+xer_as_local = true
+reserved_as_local = true
+
 # --- Recomp-level patches via mid-asm hooks (see docs/feature/guest_patches/technical.md) ---------
 # Code-region Xenia patches are inert at runtime in this recomp (guest .text
 # is never executed), so they are applied to the RECOMPILED code instead: a
@@ -291,16 +299,6 @@ address = 0x82A7607C
 name = "fable2_hook_realtime_texture_morphing"
 registers = ["r9"]
 after_instruction = true
-
-# Conservative settings: no register optimizations
-skip_lr = true
-skip_msr = true
-ctr_as_local = true
-xer_as_local = true
-reserved_as_local = true
-cr_as_local = true
-non_argument_as_local = true
-non_volatile_as_local = true
 
 # Invalid instruction skips: 32-bit values (big-endian) the recompiler skips
 # over during its linear .text walk instead of analyzing them as functions.

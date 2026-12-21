@@ -41,7 +41,7 @@ void sample_text_item(const uint8_t* base, PPCContext& ctx);
 
 namespace fable2::textprobe {
 
-inline bool enabled() {
+inline bool read_enabled_at_startup() {
 #ifdef _WIN32
   char v[8] = {};
   size_t n = 0;
@@ -50,6 +50,13 @@ inline bool enabled() {
   const char* v = std::getenv("FABLE2_TEXT_PROBE");
   return v != nullptr && v[0] == '1';
 #endif
+}
+
+// This switch is set by the launcher before the process starts. Avoid
+// serializing the hot UI thread on the CRT environment for each text item.
+inline bool enabled() {
+  static const bool result = read_enabled_at_startup();
+  return result;
 }
 
 inline double delay_seconds() {
@@ -256,11 +263,13 @@ inline void run(const uint8_t* base, PPCContext& ctx, int64_t now_us) {
 }  // namespace fable2::textprobe
 
 extern "C" void UITextContainer_ProcessChildren(PPCContext& ctx, uint8_t* base) {
-  const int64_t now_us =
-      std::chrono::duration_cast<std::chrono::microseconds>(
-          std::chrono::steady_clock::now().time_since_epoch())
-          .count();
-  fable2::textprobe::run(base, ctx, now_us);
+  if (fable2::textprobe::enabled()) {
+    const int64_t now_us =
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    fable2::textprobe::run(base, ctx, now_us);
+  }
   if (fable2::uir::hook("UITextContainer_ProcessChildren", ctx, base)) return;
   __imp__UITextContainer_ProcessChildren(ctx, base);
 }

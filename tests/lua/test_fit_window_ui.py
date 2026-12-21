@@ -32,7 +32,7 @@ elseif screen == "title" then
     table.insert(layer.children, node("PressStart"))
 end
 local scene = node("Scene", 0, layer)
-updates, pageReads, markers = 0, 0, {}
+updates, pageReads, markers, diagnostics = 0, 0, {}, {}
 function getElement(name, e)
     if name == "Scene" then return scene end
     if name == "parent" and e == adapter then return hud end
@@ -46,6 +46,7 @@ function hasAttribute(e, name) return e[name] ~= nil end
 function getAttribute(e, name) return e[name] end
 function setAttribute(e, name, value) e[name] = value end
 function output(s)
+    if s:sub(1, 12) == "[n7-layout] " then table.insert(diagnostics, s) end
     if s == "[fitwin-menu]" then table.insert(markers, updates) end
 end
 GUI = {}
@@ -126,3 +127,13 @@ def describe_gameface_layout():
         state.advance(21)
         assert state.updates == 21
         assert len(state.markers) == 0
+
+
+    @pytest.mark.parametrize("aspect,mode", [(16/9, "native"), (4/3, "adjusted")])
+    def test_should_report_the_initial_menu_layout_once_only_when_enabled(aspect, mode):
+        fast = load_scene("main", True, aspect)
+        normal = load_scene("main", False, aspect)
+        fast.advance(15)
+        normal.advance(15)
+        assert list(fast.diagnostics.values()) == [f"[n7-layout] mainmenu {mode}"]
+        assert len(normal.diagnostics) == 0
