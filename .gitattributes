@@ -4,3 +4,6 @@
 *.cmd text eol=crlf
 *.bat text eol=crlf
 *.sh text eol=lf
+
+# An empty context line in a unified patch is exactly one space.
+n7/rexglue-sdk.patch text eol=lf whitespace=-blank-at-eol
