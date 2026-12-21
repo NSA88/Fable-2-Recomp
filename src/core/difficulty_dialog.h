@@ -36,6 +36,7 @@
 #include <rex/ui/imgui_dialog.h>
 #include <rex/ui/imgui_drawer.h>
 
+#include "N7PanelState.h"
 #include "device_routing.h"  // PromptPlayerIndex: whose device the prompts follow (src/input/)
 #include "fable2_config.h"  // [input] keyboard_gamepad_map, for the key prompts
 #include "game_locales.h"   // every string on the cards (locales.txt, Game_Difficulty_*)
@@ -382,6 +383,8 @@ class DifficultyDialog final : public rex::ui::ImGuiDialog {
   static bool KeyboardActive() {
     auto* rt = rex::Runtime::instance();
     auto* input = rt ? static_cast<rex::input::InputSystem*>(rt->input_system()) : nullptr;
+    if (padmenu::Enabled() && config::Get().enable_coop)
+      return padmenu::KeyboardPrompts(padmenu::GetChoice(0), input && input->ActiveDeviceIsSynthetic(0));
     return input && input->ActiveDeviceIsSynthetic(PromptPlayerIndex());
   }
 

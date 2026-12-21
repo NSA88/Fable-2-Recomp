@@ -122,7 +122,7 @@ The first command reports the executable, profile, rules, arguments and whether 
 
 | Optional switch | Behavior |
 | --- | --- |
-| `-Coop` | Enables the English controller menu. Press **End** to assign devices, select **Apply**, then press **F6** in the game world to invite player two. The menu accepts each controller once. Both players can share the keyboard using WASD and the numeric keypad. |
+| `-Coop` | Press **End** for the in-game device menu. Use the mouse, arrow keys or D-pad. Apply with **Enter** or **A**, cancel with **Esc** or **B**. Press **F6** in the game world to invite player two. The menu accepts each controller once. Both players can share the keyboard using WASD and the numeric keypad. In N7 the shared prompts follow player one. Choose a combined controller and keyboard slot for automatic switching. Small stick drift and idle devices do not change the prompts. |
 | `-Villagers` | Enables an experimental change to protection and targeting flags for ordinary child villagers. The script checks current quest and family ties. Future quest dependencies can still be affected. Use a separate profile. Switching this off leaves existing saved changes in place. |
 | `-SynchronizedGpu` | Waits for the GPU at the start of each frame. This may reduce throughput. |
 | `-CheckOnly` | Validates the setup without writing a profile or starting the game. |

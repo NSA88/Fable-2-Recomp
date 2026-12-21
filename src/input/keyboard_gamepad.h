@@ -474,7 +474,7 @@ class KeyboardGamepadDriver final : public rex::input::InputDriver {
     // At a table with a patched movie the movie draws its own pointer, so the
     // Windows one is hidden while it's over the window (and not moved: it's free).
     const bool hide_cursor =
-        looking || (pub_cursor && pub_inside && !controller_priority &&
+        looking || (focused && pub_cursor && pub_inside && !controller_priority &&
                     fable2::pubgame::State().patched.load(std::memory_order_relaxed));
     if (hide_cursor && !cursor_hidden_) {
       win->SetCursorVisibility(rex::ui::Window::CursorVisibility::kHidden);
@@ -759,12 +759,16 @@ class KeyboardGamepadDriver final : public rex::input::InputDriver {
     rex::ui::Window* win = GameWindow();
     // Focus: the game window is the foreground (top-level) window. Gates all
     // host input so nothing fires while alt-tabbed away.
-    const bool focused = hostkeys::WindowFocused(win);
+    const bool editing = fable2::padmenu::Blocking();
+    const bool focused = !editing && hostkeys::WindowFocused(win);
     host_focused_ = focused;
-#ifdef _WIN32
-    if (fable2::padmenu::Enabled() && fable2::config::Get().enable_coop)
-      fable2::padmenu::Poll(focused, hostkeys::KeyHeld(VK_END));
-#endif
+    // Enumeration still runs when neither keyboard is assigned. Release
+    // mouse look here too so switching away from keys never hides the cursor.
+    if (cursor_hidden_ && win && (editing || (padmenu::Enabled() && config::Get().enable_coop &&
+                                             !KeyboardP1IsRouted() && !KeyboardP2IsRouted()))) {
+      win->SetCursorVisibility(rex::ui::Window::CursorVisibility::kVisible);
+      cursor_hidden_ = mouse_centered_ = false;
+    }
 
     // F5 (host) -> run the external Lua file (fable2_f5_lua.h). Poll per frame;
     // the actual run happens on the guest main thread via the RunScript binding
@@ -774,11 +778,11 @@ class KeyboardGamepadDriver final : public rex::input::InputDriver {
 
     // Real-time keycap prompt swap: outside co-op the prompt variant follows
     // the keyboard player's most recent input device (keyboard/mouse ->
-    // keycaps, pad -> controller icons); in co-op it follows the device
-    // assignment, and carries both when the two players are on different
+    // keycaps, pad -> controller icons). N7 keeps this for player one.
+    // Standard co-op carries both when the two players are on different
     // kinds of device. No-op unless the launcher wrote a keyboard-prompt
     // sidecar (see src/core/fable2_keycap_swap.h).
-    fable2::keycap::Instance().UpdatePromptMode();
+    if (!editing) fable2::keycap::Instance().UpdatePromptMode();
 
     // Debug-console toggle key (default F4). Pressing it opens/closes the menu;
     // while the menu is open we release the mouse lock (free cursor for the

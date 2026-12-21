@@ -154,6 +154,9 @@ class Fable2App : public rex::ReXApp {
   std::unique_ptr<fable2::photomode::PhotoModeDialog> photo_dialog_;
   // The difficulty cards (src/core/difficulty_dialog.h), same lifetime.
   std::unique_ptr<fable2::difficulty::DifficultyDialog> difficulty_dialog_;
+#ifdef _WIN32
+  std::unique_ptr<fable2::padmenu::PadDialog> pad_dialog_;
+#endif
 
   // Emulate the Xbox 360 Xenos GPU. Both plugin files staged next to the exe
   // are the same dual-backend build (tools/build_runtime_sdk.cmd):
@@ -740,6 +743,9 @@ class Fable2App : public rex::ReXApp {
     // destroys right after this hook.
     photo_dialog_.reset();
     difficulty_dialog_.reset();
+#ifdef _WIN32
+    pad_dialog_.reset();
+#endif
 #ifdef FABLE2_REMOTE_CONTROL
     // Stop the state classifier thread, then the remote control server
     // threads, before anything else tears down.
@@ -1049,6 +1055,8 @@ class Fable2App : public rex::ReXApp {
     photo_dialog_ = std::make_unique<fable2::photomode::PhotoModeDialog>(drawer);
     difficulty_dialog_ = std::make_unique<fable2::difficulty::DifficultyDialog>(drawer);
 #ifdef _WIN32
+    if (fable2::padmenu::Enabled() && fable2::config::Get().enable_coop)
+      pad_dialog_ = std::make_unique<fable2::padmenu::PadDialog>(drawer);
     fable2::crashlog::Install();  // again, after the SDK set up its own handlers
 #endif
   }

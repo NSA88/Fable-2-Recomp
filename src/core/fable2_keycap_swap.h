@@ -40,6 +40,7 @@
 #endif
 
 #include "../gui/prompt_texture.h"
+#include "../input/N7PanelState.h"
 #include "../input/device_routing.h"  // the co-op device assignment picks the mode
 #include "fable2_config.h"            // enable_coop
 #include "keycap_texture_scan.h"
@@ -130,10 +131,10 @@ class KeycapSwap {
     std::atomic<int> served_mode{-1};     // mode the last bank read served
   };
 
-  static bool ActiveDeviceIsKeyboard() {
+  static bool ActiveDeviceIsKeyboard(uint32_t user) {
     auto* rt = rex::Runtime::instance();
     auto* input = rt ? static_cast<rex::input::InputSystem*>(rt->input_system()) : nullptr;
-    return input && input->ActiveDeviceIsSynthetic(fable2::PromptPlayerIndex());
+    return input && input->ActiveDeviceIsSynthetic(user);
   }
 
   // Which version of the prompts belongs on screen.
@@ -152,11 +153,19 @@ class KeycapSwap {
   // changes for them.
   static int TargetMode() {
     if (fable2::config::Get().enable_coop) {
+      // The N7 device selector is also available in single player. Reserving
+      // an input for player two does not mean they have joined the game.
+      if (padmenu::Enabled()) {
+        const int choice = padmenu::GetChoice(0);
+        const bool keyboard = choice > 2 && ActiveDeviceIsKeyboard(0);
+        return padmenu::KeyboardPrompts(choice, keyboard) ? gui::kPromptKeycap
+                                                        : gui::kPromptController;
+      }
       const fable2::Assignment assignment = fable2::CurrentAssignment();
       return gui::PromptModeForPlayers(assignment.player[0].keyboard,
                                        assignment.player[1].keyboard);
     }
-    return ActiveDeviceIsKeyboard() ? gui::kPromptKeycap : gui::kPromptController;
+    return ActiveDeviceIsKeyboard(0) ? gui::kPromptKeycap : gui::kPromptController;
   }
 
   static bool IsTextureBank(const char* path) {

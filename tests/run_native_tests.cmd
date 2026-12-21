@@ -62,6 +62,8 @@ rem Co-op device routing (device_assignment parsing, CoopDeviceAssignment) and t
 rem gameplay gate that keeps player 2 off the front end.
 %CXX% -I"%SDK%\include" %SDK_DEPS% -I"%ROOT%" -I"%ROOT%\src\core" -I"%ROOT%\src\input" "%~dp0native\test_coop_routing.cpp" %CATCH_MAIN% -o "%OUT%\coop.exe" || exit /b 1
 "%OUT%\coop.exe" %RUN% || exit /b 1
+%CXX% -DNOMINMAX -DWIN32_LEAN_AND_MEAN -I"%SDK%\include" %SDK_DEPS% "%~dp0native\test_n7_input_standalone.cpp" "%SDK%\src\input\state_merge.cpp" -o "%OUT%\n7-input.exe" || exit /b 1
+"%OUT%\n7-input.exe" || exit /b 1
 rem Mouse-look helpers (stick mapping, inject plan, diagnostics summary).
 %CXX% -I"%SDK%\include" %SDK_DEPS% -I"%ROOT%" -I"%ROOT%\src\core" -I"%ROOT%\src\input" "%~dp0native\test_mouse_look.cpp" "%SDK%\src\ui\keybinds.cpp" %CATCH_MAIN% -o "%OUT%\mouse.exe" || exit /b 1
 "%OUT%\mouse.exe" %RUN% || exit /b 1
