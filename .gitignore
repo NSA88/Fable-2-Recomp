@@ -81,3 +81,10 @@ TODO.md
 tools/texture_export/texture_export.exe
 keyboard_prompts.bin
 locales.test.txt
+
+# Local N7 launch options, profiles and optional installer data
+/n7-enabled.txt
+/n7/profiles/
+/n7/launcher/N7 Local/
+/n7/launcher/resources/
+/n7/launcher/patches/

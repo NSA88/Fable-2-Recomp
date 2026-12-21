@@ -38,6 +38,8 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, string> _values = new(StringComparer.OrdinalIgnoreCase);
     private string? _gameDirectory;
     private string? _executableDirectory;
+    private readonly N7Launch? _n7 = N7Launch.Read(AppContext.BaseDirectory);
+    private string SettingsDirectory => _n7?.Profile ?? _executableDirectory ?? AppContext.BaseDirectory;
     private bool _loading = true;
 
     // In-place upgrade state. _updating: an upgrade is running. _updateInstalling: it is
@@ -167,7 +169,8 @@ public partial class MainWindow : Window
 
     private void RefreshLocalizedText()
     {
-        Title = Localization.GetText("Launcher_Title");
+        string variant = _n7 is null ? "" : " - N7";
+        Title = Localization.GetText("Launcher_Title") + variant;
         BrandSubtitle.Text = Localization.GetText("Launcher_Subtitle");
         VersionText.Text = Localization.GetText("Launcher_Version", null, _appVersion ?? "???");
 
@@ -177,9 +180,10 @@ public partial class MainWindow : Window
 
         AdvancedOptionsButton.Content = Localization.GetText("Launcher_AdvancedOptions");
         SaveButton.Content = Localization.GetText("Launcher_SaveSettings");
-        LaunchButton.Content = Localization.GetText("Launcher_PlayFableII");
+        LaunchButton.Content = Localization.GetText("Launcher_PlayFableII") + variant;
         RendererLabel.Text = Localization.GetText("Launcher_Renderer");
-        ToolTip.SetTip(RendererCombo, Localization.GetText("Launcher_TooltipRenderer"));
+        ToolTip.SetTip(RendererCombo, _n7 is null
+            ? Localization.GetText("Launcher_TooltipRenderer") : "N7 requires the Vulkan renderer.");
         SaveAdvancedButton.Content = Localization.GetText("Launcher_SaveAdvancedSettings");
         BackButton.Content = Localization.GetText("Launcher_BackToLauncher");
         ExtractButton.Content = Localization.GetText("Launcher_ExtractFromISO");
@@ -343,6 +347,8 @@ public partial class MainWindow : Window
 
     private async Task ShowAvailableUpdateAsync()
     {
+        // Stock updates would replace the locally built game and its matching SDK.
+        if (_n7 is not null) return;
         string? installed = UpdateChecker.ReadInstalledVersion(AppContext.BaseDirectory);
         if (installed is null) return;
         // RecompLauncher installs and updates the release itself (issue #244):
@@ -601,6 +607,7 @@ public partial class MainWindow : Window
         try
         {
             LoadConfiguration();
+            if (_n7?.Error is string error) throw new InvalidOperationException(error);
             GameCompatibility compatibility = GameCompatibilityInspector.Inspect(_gameDirectory);
             GameLaunchPlanner.Create(_executableDirectory, _gameDirectory, compatibility);
             StatusText.Text = compatibility.Message;
@@ -670,7 +677,13 @@ public partial class MainWindow : Window
         {
             _values.Clear();
             SetDefaults();
-            foreach ((string key, string value) in LauncherConfigFile.ReadLauncherValues(_executableDirectory!))
+            if (_n7 is not null)
+            {
+                foreach (var pair in GraphicsSettings.Create("720p", "1", "-1", "none", "windowed",
+                             false, "60", "60"))
+                    _values[pair.Key] = pair.Value;
+            }
+            foreach ((string key, string value) in LauncherConfigFile.ReadLauncherValues(SettingsDirectory))
                 _values[key] = value;
 
             string outputResolution = (GetValue("window_width", ""), GetValue("window_height", "")) switch
@@ -695,6 +708,11 @@ public partial class MainWindow : Window
             if (!Constants.GraphicsOptions.Renderers.Any(option =>
                     string.Equals(option.Value, renderer, StringComparison.OrdinalIgnoreCase)))
                 renderer = Constants.GraphicsOptions.DefaultRenderer;
+            if (_n7 is not null)
+            {
+                renderer = "xenos-vulkan";
+                RendererCombo.IsEnabled = false;
+            }
             SelectByTag(RendererCombo, renderer);
 
             bool fullscreen = ParseBool(GetValue("fullscreen", "true"), true);
@@ -757,12 +775,13 @@ public partial class MainWindow : Window
             return false;
         }
 
-        string path = Path.Combine(_executableDirectory, "fable_2.toml");
+        string path = Path.Combine(SettingsDirectory, "fable_2.toml");
         Dictionary<string, string> settings = CollectSettings();
         try
         {
+            _n7?.Validate();
             LauncherConfigFile.WriteValues(path, settings, GraphicsSettings.ManagedKeys);
-            LauncherConfigFile.WriteValues(Path.Combine(_executableDirectory,
+            LauncherConfigFile.WriteValues(Path.Combine(SettingsDirectory,
                 "launcher-settings.toml"), settings, GraphicsSettings.ManagedKeys);
             _values.Clear();
             foreach ((string key, string value) in settings) _values[key] = value;
@@ -803,14 +822,25 @@ public partial class MainWindow : Window
                         "Launcher_PreloadingGameData", (done / 1073741824.0).ToString("0.0"),
                         (total / 1073741824.0).ToString("0.0")))));
             }
-            var startInfo = new ProcessStartInfo
+            if (_n7 is not null)
             {
-                FileName = plan.Executable,
-                WorkingDirectory = plan.WorkingDirectory,
-                UseShellExecute = false
-            };
-            foreach (string argument in plan.Arguments) startInfo.ArgumentList.Add(argument);
-            Process.Start(startInfo);
+                _preloading = true;
+                LaunchButton.IsEnabled = false;
+                ExtractButton.IsEnabled = false;
+                ConfigStateText.Text = Localization.GetText("Launcher_PreparingGame");
+                await _n7.StartAsync(plan);
+            }
+            else
+            {
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = plan.Executable,
+                    WorkingDirectory = plan.WorkingDirectory,
+                    UseShellExecute = false
+                };
+                foreach (string argument in plan.Arguments) startInfo.ArgumentList.Add(argument);
+                Process.Start(startInfo);
+            }
             StatusText.Text = Localization.GetText("Launcher_GameLaunched");
             ConfigStateText.Text = Localization.GetText("Launcher_GameRunning");
             // The game is a separate process, so the launcher can close itself
@@ -1228,7 +1258,7 @@ public partial class MainWindow : Window
     // ---- Advanced Options page ----
 
     private string AdvancedConfigPath() =>
-        Path.Combine(_executableDirectory ?? AppContext.BaseDirectory, "fable2_config.toml");
+        Path.Combine(SettingsDirectory, "fable2_config.toml");
 
     private void SetPage(bool advanced)
     {
@@ -1251,6 +1281,19 @@ public partial class MainWindow : Window
     private void LoadAdvanced()
     {
         _advanced = Fable2ConfigFile.Read(AdvancedConfigPath());
+        if (_n7 is not null)
+        {
+            // The N7 script owns these settings. Show the effective values
+            // instead of offering changes that would be lost at launch.
+            _advanced.EnableCoop = _n7.Coop;
+            _advanced.CoopJoinInGameOnly = true;
+            _advanced.CoopPlayer2Profile = true;
+            _advanced.DeviceAssignment = _n7.Coop ? "P1:gamepad1,P2:gamepad2" : "P1:keyboard,P2:gamepad1";
+            _advanced.PhotoModeToggleKey = _n7.Coop ? "P" : "F6";
+            EnableCoopCheck.IsEnabled = false;
+            CoopJoinInGameCheck.IsEnabled = false;
+            PhotoModeToggleKeyCombo.IsEnabled = false;
+        }
         _loading = true;
         try
         {
@@ -1287,7 +1330,7 @@ public partial class MainWindow : Window
     {
         if (EnableCoopCheck != null) EnableCoopCheck.IsChecked = _advanced.EnableCoop;
         if (CoopJoinInGameCheck != null) CoopJoinInGameCheck.IsChecked = _advanced.CoopJoinInGameOnly;
-        if (DeviceAssignmentGrid != null) DeviceAssignmentGrid.IsEnabled = _advanced.EnableCoop;
+        if (DeviceAssignmentGrid != null) DeviceAssignmentGrid.IsEnabled = _n7 is null && _advanced.EnableCoop;
         ParseDeviceAssignment(_advanced.DeviceAssignment);
         RefreshGamepadConnectionLabels();
         UpdateDeviceComboBoxes();
@@ -1350,7 +1393,7 @@ public partial class MainWindow : Window
     private void EnableCoopChanged(object? sender, RoutedEventArgs e)
     {
         if (DeviceAssignmentGrid != null)
-            DeviceAssignmentGrid.IsEnabled = EnableCoopCheck?.IsChecked == true;
+            DeviceAssignmentGrid.IsEnabled = _n7 is null && EnableCoopCheck?.IsChecked == true;
         UpdateCoopUi();
     }
 
@@ -1468,7 +1511,9 @@ public partial class MainWindow : Window
             // use this map) or nobody's: in co-op each player gets exactly one
             // device, so the keyboard pad isn't merged into player 1 any more.
             string? subtitle = null;
-            if (coop && !p1Keyboard && p2Keyboard)
+            if (_n7?.Coop == true)
+                subtitle = "Use End in game to choose who uses the keyboard.";
+            else if (coop && !p1Keyboard && p2Keyboard)
                 subtitle = Localization.GetText("Launcher_DescriptionPlayer2UsesTheseBindings");
             else if (coop && !p1Keyboard)
                 subtitle = Localization.GetText(
@@ -1505,6 +1550,10 @@ public partial class MainWindow : Window
 
     private string CoopHint(bool coop, bool p1Keyboard, bool p2Keyboard)
     {
+        if (_n7 is not null)
+            return _n7.Coop
+                ? "N7 co-op is on. Press End in game to assign devices, then F6 to join."
+                : "Add Coop to n7-enabled.txt and restart the launcher to enable N7 co-op.";
         if (!coop) return Localization.GetText("Launcher_HintCoopOff");
 
         // "Start" is a controller button name, so it stays an English literal.
@@ -2145,10 +2194,11 @@ public partial class MainWindow : Window
         string path = AdvancedConfigPath();
         try
         {
+            _n7?.Validate();
             Fable2ConfigFile.Write(path, _advanced);
             // A key here may have been pinned into fable_2.toml by an earlier run
             // (see Fable2ConfigFile.SeededCvarKeys); clear it so this save wins.
-            LauncherConfigFile.RemoveKeys(Path.Combine(_executableDirectory ?? AppContext.BaseDirectory,
+            LauncherConfigFile.RemoveKeys(Path.Combine(SettingsDirectory,
                 "fable_2.toml"), Fable2ConfigFile.SeededCvarKeys);
             AdvancedStatusText.Text = $"Saved {Path.GetFileName(path)}.";
         }
