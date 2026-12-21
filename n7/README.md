@@ -4,7 +4,7 @@ Build the game and its matching ReXGlue runtime together for **Windows x64 and V
 
 | Area | What changes |
 | --- | --- |
-| Menus and scripting | GameFace skips repeated layout work at the original 16:9 aspect ratio. The menu and game world each have a separate incremental Lua collector optimization. String lookup skips a redundant table walk. |
+| Menus and scripting | GameFace caches menu targets at every aspect ratio, including windowed, borderless and exclusive fullscreen modes. The menu and game world each have a separate incremental Lua collector optimization. String lookup skips a redundant table walk. |
 | Audio | The mixer worker avoids an extra wait. The SDK changes SDL audio buffering, XMA decoding and Windows thread scheduling. |
 | Graphics | Vulkan reuses descriptors and cached pipeline state, batches updates and handles presentation recovery. The SDK also changes skinning, terrain processing and frame pacing. |
 | Streaming and animation | Read-only file views serve selected animation and archive reads. Native code handles common pose, particle and effect loops. A separate optional helper preloads a bounded set of file ranges. |

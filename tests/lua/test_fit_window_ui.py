@@ -31,13 +31,31 @@ if screen == "main" then
 elseif screen == "title" then
     table.insert(layer.children, node("PressStart"))
 end
+probe = node("NoTokensHere", 0, node("Nested", 0))
+table.insert(layer.children, probe)
 local scene = node("Scene", 0, layer)
+searches = 0
+function replacePages(x)
+    page = node("Contents", x)
+    pages = node("Pages", 0, page)
+    layer.children[2] = pages
+end
+function addTokenPage(x)
+    tokens = node("ReusableTokens", x)
+    page = node("Contents", 30, tokens)
+    pages.children[1] = page
+end
+function replacePage(x)
+    page = node("Contents", x)
+    pages.children[1] = page
+end
 updates, pageReads, markers, diagnostics = 0, 0, {}, {}
 function getElement(name, e)
     if name == "Scene" then return scene end
     if name == "parent" and e == adapter then return hud end
 end
 function getChildren(e)
+    if e == probe then searches = searches + 1 end
     if e == pages then pageReads = pageReads + 1 end
     return e.children
 end
@@ -129,7 +147,7 @@ def describe_gameface_layout():
         assert len(state.markers) == 0
 
 
-    @pytest.mark.parametrize("aspect,mode", [(16/9, "native"), (4/3, "adjusted")])
+    @pytest.mark.parametrize("aspect,mode", [(16/9, "native"), (4/3, "cached")])
     def test_should_report_the_initial_menu_layout_once_only_when_enabled(aspect, mode):
         fast = load_scene("main", True, aspect)
         normal = load_scene("main", False, aspect)
@@ -137,3 +155,106 @@ def describe_gameface_layout():
         normal.advance(15)
         assert list(fast.diagnostics.values()) == [f"[n7-layout] mainmenu {mode}"]
         assert len(normal.diagnostics) == 0
+
+    @pytest.mark.parametrize("screen", ["main", "book"])
+    @pytest.mark.parametrize("initial", [1360/768, 4/3, 16/10, 21/9, 32/9])
+    def test_should_follow_aspect_changes_and_reapply_the_offset_after_a_slide(screen, initial):
+        fast = load_scene(screen, True, initial)
+        normal = load_scene(screen, False, initial)
+        for state in (fast, normal):
+            initial_x = 30 + 1.2 * (360 * initial - 640)
+            assert state.page["position.x"] == pytest.approx(initial_x, abs=0.0001)
+            state.advance(10)
+            state.page["position.x"] = 30
+            state.advance(1)
+            assert state.page["position.x"] == pytest.approx(initial_x, abs=0.0001)
+
+        for aspect in (4/3, 21/9, 1360/768, 16/9, 16/10, 4/3):
+            dx = 360 * aspect - 640
+            for state in (fast, normal):
+                state["__fitwin_A"] = aspect
+                state.advance(1)
+                assert state.page["position.x"] == pytest.approx(30 + 1.2 * dx)
+                assert state.hud["position.x"] == pytest.approx(900 + dx)
+            assert fast.page["position.x"] == normal.page["position.x"]
+
+    @pytest.mark.parametrize("screen", ["main", "book"])
+    def test_should_apply_live_tuning_without_accumulating_offsets(screen):
+        for fast in (True, False):
+            state = load_scene(screen, fast, 4/3)
+            state.advance(4)
+            tune = state["__fitwin_tune"]
+            for factor in (0.5, 1.75, 0, 1.2):
+                tune["page"] = factor
+                state.advance(1)
+                assert state.page["position.x"] == pytest.approx(30 - 160 * factor)
+            tune["page"] = 0.75
+            state["__fitwin_A"] = 21/9
+            state.advance(1)
+            assert state.page["position.x"] == pytest.approx(30 + 200 * 0.75)
+            state["__fitwin_A"] = 16/9
+            state.advance(1)
+            assert state.page["position.x"] == pytest.approx(30)
+
+    @pytest.mark.parametrize("screen", ["main", "book"])
+    def test_should_leave_an_animated_page_alone_then_use_its_settled_position(screen):
+        for fast in (True, False):
+            state = load_scene(screen, fast, 4/3)
+            for x in (72, 103, 145):
+                state.page["position.x"] = x
+                state.advance(1)
+                assert state.page["position.x"] == x
+
+            # Ten unchanged updates establish a new base. The following update
+            # applies the live offset to that base instead of the original 30.
+            state.advance(10)
+            assert state.page["position.x"] == 145
+            state.advance(1)
+            assert state.page["position.x"] == pytest.approx(145 - 160 * 1.2)
+            state.page["position.x"] = 145
+            state.advance(1)
+            assert state.page["position.x"] == pytest.approx(145 - 160 * 1.2)
+            state["__fitwin_A"] = 16/9
+            state.advance(1)
+            assert state.page["position.x"] == pytest.approx(145)
+
+    @pytest.mark.parametrize("aspect", [1360/768, 4/3, 16/10, 21/9, 32/9, 1.778])
+    def test_should_avoid_repeated_tree_searches_and_track_dynamic_pages(aspect):
+        fast = load_scene("main", True, aspect)
+        normal = load_scene("main", False, aspect)
+        before = fast.searches
+        fast.advance(95)
+        normal.advance(95)
+        assert before > 0
+        assert fast.searches == before
+        assert normal.searches >= before + 95
+        assert list(fast.markers.values()) == list(normal.markers.values())
+        assert fast.updates == 95
+        fast.replacePage(51)
+        fast.advance(1)
+        assert fast.page["position.x"] == pytest.approx(51 + 1.2 * (360 * aspect - 640), abs=0.001)
+        fast.page["position.x"] = 51
+        fast.advance(1)
+        assert fast.page["position.x"] == pytest.approx(51 + 1.2 * (360 * aspect - 640), abs=0.001)
+        fast.replacePages(60)
+        fast["__fitwin_A"] = 2.5
+        fast.advance(1)
+        assert fast.page["position.x"] == pytest.approx(60 + 1.2 * (360 * 2.5 - 640))
+    def test_should_update_replaced_layer_children_on_first_resize():
+        fast = load_scene("main", True)
+        fast.advance(5)
+        fast.replacePages(51)
+        fast.advance(5)
+        fast["__fitwin_A"] = 21/9
+        fast.advance(1)
+        assert fast.page["position.x"] == pytest.approx(291)
+
+    def test_should_find_new_map_tokens_after_a_page_change():
+        fast = load_scene("book", True, 21/9)
+        fast.advance(5)
+        fast.addTokenPage(100)
+        fast.advance(1)
+        assert fast.tokens["position.x"] == pytest.approx(340)
+        fast["__fitwin_A"] = 16/9
+        fast.advance(1)
+        assert fast.tokens["position.x"] == pytest.approx(100)
