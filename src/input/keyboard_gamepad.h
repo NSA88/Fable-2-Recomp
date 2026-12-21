@@ -66,6 +66,7 @@
 #include "pubgame_cursor.h"    // the pub games' mouse cursor
 #include "../core/hotfunc/difficulty/difficulty.h"  // F8: the difficulty cards
 
+#include "N7PadMenu.h"
 #include "host_keys.h"  // Win32 / SDL3 host key, mouse and window-focus reads
 
 // Declared here, defined in main.cpp (REXCVAR_DEFINE_* must live in a .cpp).
@@ -760,6 +761,10 @@ class KeyboardGamepadDriver final : public rex::input::InputDriver {
     // host input so nothing fires while alt-tabbed away.
     const bool focused = hostkeys::WindowFocused(win);
     host_focused_ = focused;
+#ifdef _WIN32
+    if (fable2::padmenu::Enabled() && fable2::config::Get().enable_coop)
+      fable2::padmenu::Poll(focused, hostkeys::KeyHeld(VK_END));
+#endif
 
     // F5 (host) -> run the external Lua file (fable2_f5_lua.h). Poll per frame;
     // the actual run happens on the guest main thread via the RunScript binding

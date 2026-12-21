@@ -50,6 +50,7 @@
 #include <vector>
 
 #include "fable2_console_replies.h"
+#include "fable2_console_status.h"
 #include "fable2_f5_lua.h"
 #include "host_keys.h"  // host key reads (Win32 / SDL3); also pulled in by fable2_f5_lua.h
 #include "fable2_fit_window.h"
@@ -63,6 +64,7 @@
 #include "photo_mode_state.h"
 #include "fable2_frame_capture.h"  // `shot` (photo mode's PNG capture)
 #include "fable2_ui_events.h"
+#include "fable2_n3_menu.h"
 
 // The SDK's `~` console (ImGui overlay) logs through REXLOG_* and can register
 // commands with REXCVAR_DEFINE_COMMAND_ARGS (rex/cvar.h). Both are optional here
@@ -875,6 +877,7 @@ inline bool run_host_command(const std::string& line, uint8_t* base) {
     s.boot.slot = true;  // continue = the top (newest) save in Load Game
     s.boot.slot_n = static_cast<int>(n);
     s.boot.step_ms = fable2::uievents::NowMs();
+    fable2::n3menu::Transition(0, s.boot.step_ms);
     out("boot", "waiting for the title screen, then Load Game, slot " + std::to_string(n));
     return true;
   }
@@ -2201,16 +2204,17 @@ inline bool run_host_command(const std::string& line, uint8_t* base) {
 
 inline void write_state_file() {
   State& s = S();
-  std::error_code ec;
-  fs::create_directories(s.root / "console", ec);
-  const fs::path tmp = s.root / "console" / "state.tmp";
+  size_t queued;
   {
-    std::ofstream f(tmp, std::ios::trunc);
-    f << "build " << FABLE2_CONSOLE_BUILD << "\nframes " << s.frames << "\nqueued " << s.queue.size()
-      << "\nbusy " << ((!s.queue.empty() || s.waitfor || s.wait_frames || s.wait_time) ? 1 : 0)
-      << "\nerrors " << s.errors << "\npaused " << (s.paused ? 1 : 0) << "\nlast " << s.last << "\n";
+    std::lock_guard lock(s.qmu);
+    queued = s.queue.size();
   }
-  fs::rename(tmp, s.root / "console" / "state.txt", ec);
+  std::ostringstream f;
+  f << "build " << FABLE2_CONSOLE_BUILD << "\nframes " << s.frames << "\nqueued " << queued
+    << "\nbusy " << ((queued || s.waitfor || s.wait_frames || s.wait_time) ? 1 : 0)
+    << "\nerrors " << s.errors << "\npaused " << (s.paused ? 1 : 0) << "\nlast " << s.last << "\n";
+  static StatusWriter writer;
+  writer.Publish(s.root / "console", std::move(f).str());
 }
 
 // Lua commands never run from the MainRenderLoop hook: it runs on a different
@@ -2304,6 +2308,25 @@ inline void service_world_thread(PPCContext& ctx, uint8_t* base) {
     out("lua", "readying Lua commands (world thread)");
   }
   if (s.step_wanted.exchange(false)) run_world_script(ctx, base, "scripts/recomp/console_step.lua");
+  // N7 test profile only. One short world-thread call per interval. Do not
+  // register a persistent Lua task or retain entity handles across a load.
+  static const bool npc_rules = [] {
+    const char* setting = std::getenv("FABLE_N7_NPC");
+    return setting && std::strcmp(setting, "1") == 0;
+  }();
+  if (npc_rules && loaded > 0) {
+    static int64_t previous_load = 0;
+    static int64_t next_check = 0;
+    const auto now_ms = fable2::uievents::NowMs();
+    if (loaded != previous_load) {
+      previous_load = loaded;
+      next_check = now_ms + 1500;
+    }
+    if (now_ms >= next_check) {
+      next_check = now_ms + 2500;
+      run_world_script(ctx, base, "scripts/recomp/n7_villagers.lua");
+    }
+  }
 }
 
 // Direct mouse camera (src/input/mouse_direct.h): start
@@ -2454,10 +2477,13 @@ inline void BootPress(const char* button, uint8_t* base) {
   S().wait_frames = 0;
   S().boot.press_ms = fable2::uievents::NowMs();
   S().boot.release_ms = S().boot.press_ms + 150;
+  if (fable2::n3menu::Enabled())
+    REXLOG_INFO("[n4-input] button={} step={} t_ms={}",button,S().boot.step,S().boot.press_ms);
 }
 inline void BootFail(const std::string& why) {
   S().boot.step = -1;
   ReleasePad();
+  fable2::n3menu::Transition(-1, -1, "failed");
   out("boot", "gave up: " + why, true);
 }
 inline bool BootFired(const char* event, int64_t since) {
@@ -2469,7 +2495,9 @@ inline void BootStep(uint8_t* base) {
   if (b.step < 0) return;
   const int64_t now = fable2::uievents::NowMs();
   if (b.release_ms != 0) {
-    if (now < b.release_ms) return;  // a press is still held
+    const bool responded = b.step == 2 && b.menu_dir != 0 && fable2::n3menu::Enabled()
+        && fable2::uievents::Bursts("onDirtyHighlight") > b.hl_at_press;
+    if (now < b.release_ms && !responded) return;  // release a test navigation press on acknowledgement
     ReleasePad();
     b.release_ms = 0;
     return;
@@ -2479,6 +2507,7 @@ inline void BootStep(uint8_t* base) {
     b.step = step;
     b.step_ms = now;
     b.tries = 0;
+    fable2::n3menu::Transition(step, now);
   };
   switch (b.step) {
     case 0:  // title
@@ -2497,6 +2526,14 @@ inline void BootStep(uint8_t* base) {
       }
       return;
     case 2:  // main menu: Down to Load Game, confirmed, then A
+      // The game can load via Continue or manual selection without a
+      // highlight event. Do not send further menu inputs into the world.
+      if (BootFired("FINISHED_TRANSITIONING_TO_GAME", b.step_ms)) {
+        b.step = -1;
+        fable2::n3menu::Transition(-1, now, "in_game");
+        out("boot", "in game");
+        return;
+      }
       // A on the main menu's default entry asks to quit the game, so A is
       // only pressed once the highlight has moved (onDirtyHighlight after
       // the Down press); a Down the menu missed is pressed again.
@@ -2509,6 +2546,9 @@ inline void BootStep(uint8_t* base) {
         const int moves = fable2::uievents::Bursts("onDirtyHighlight") - b.hl_at_press;
         if (moves > 0) {
           if (now - fable2::uievents::LastFired("onDirtyHighlight") < 1500) return;
+          if (fable2::n3menu::Enabled())
+            REXLOG_INFO("[n4-input] changes={} last_after_ms={} step={}",moves,
+              fable2::uievents::LastFired("onDirtyHighlight")-b.press_ms,b.step);
           b.menu_pos += b.menu_dir * moves;
           b.hl_at_press = fable2::uievents::Bursts("onDirtyHighlight");
           if (b.menu_pos == 1) {
@@ -2562,6 +2602,7 @@ inline void BootStep(uint8_t* base) {
     case 5:  // loading
       if (BootFired("FINISHED_TRANSITIONING_TO_GAME", b.step_ms - 1000)) {
         b.step = -1;
+        fable2::n3menu::Transition(-1, now, "in_game");
         out("boot", "in game");
         return;
       }
@@ -2571,6 +2612,7 @@ inline void BootStep(uint8_t* base) {
 }
 
 inline void poll(PPCContext& ctx, uint8_t* base) {
+  fable2::n3menu::Render();
   // Video letterboxing (fit-window) needs a per-frame tick; it does not
   // depend on the console being on.
   fable2::fitwindow::ui::TickVideo();
