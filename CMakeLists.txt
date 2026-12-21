@@ -183,6 +183,9 @@ if(TARGET fable_2_recomp)
                 "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/recomp_patches.stamp"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/codegen.build.stamp"
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/apply_recomp_patches.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/n7_gc.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/n7_world_gc.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/n7_lookup.py
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "Applying recomp-level patches to generated code"
         VERBATIM

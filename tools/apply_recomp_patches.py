@@ -32,6 +32,18 @@ PATCHES = []
 MARKER = "// [recomp-patch: "
 
 
+def generated_paths(files):
+    """Select the runtime-opt-in paths only for their generated partitions."""
+    if not any(f"fable_2_recomp.{n}.cpp" in files for n in (125, 177, 274)):
+        return ()
+
+    import n7_gc
+    import n7_world_gc
+    import n7_lookup
+
+    return n7_gc, n7_world_gc, n7_lookup
+
+
 def main() -> int:
     if os.environ.get("FABLE2_RECOMP_PATCHES") == "0":
         print("[recomp-patches] FABLE2_RECOMP_PATCHES=0 - skipping")
@@ -66,6 +78,13 @@ def main() -> int:
         if not found:
             print(f"[recomp-patches] ERROR: anchor for '{name}' not found in any "
                   f"{len(files)} file(s) under {GENERATED_DIR}", file=sys.stderr)
+            return 1
+
+    for patch in generated_paths(files):
+        try:
+            applied_total += patch.apply(GENERATED_DIR)
+        except (OSError, ValueError) as error:
+            print(f"[recomp-patches] ERROR: {patch.__name__}: {error}", file=sys.stderr)
             return 1
 
     print(f"[recomp-patches] done ({applied_total} applied now, rest already present)")
