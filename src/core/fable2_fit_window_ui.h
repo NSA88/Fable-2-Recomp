@@ -44,6 +44,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
+#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -64,7 +65,7 @@ REXCVAR_DEFINE_DOUBLE(fit_window_quad_power, 1.0, "Display",
 REXCVAR_DEFINE_DOUBLE(fit_window_text_power, 1.0, "Display",
                       "With fit_window_native_16x9: the game's own 2D text x "
                       "moves toward the centre by ((16/9)/aspect)^this");
-REXCVAR_DEFINE_BOOL(fit_window_ui_log, true, "Display",
+REXCVAR_DEFINE_BOOL(fit_window_ui_log, false, "Display",
                     "Log [ui-layout] lines: the element tree of each menu "
                     "and HUD screen as it loads, plus Gameface script messages");
 
@@ -77,12 +78,17 @@ namespace fable2::fitwindow::ui {
 
 namespace detail {
 
-// Test builds log the layout whatever fit_window_ui_log says, because L's
-// config file does not reach this cvar. Bump kBuild with each test zip.
-inline constexpr bool kAlwaysLogLayout = true;
+// Use the original walk and its forced layout logging unless explicitly enabled.
+inline bool FastLayout() {
+  static const bool active = [] {
+    const char* value = std::getenv("FABLE_N7_MENU");
+    return value && value[0] == '1' && value[1] == 0;
+  }();
+  return active;
+}
 inline constexpr int kBuild = 56;
 inline bool LogLayout() {
-  return kAlwaysLogLayout || REXCVAR_GET(fit_window_ui_log);
+  return !FastLayout() || REXCVAR_GET(fit_window_ui_log);
 }
 
 inline std::atomic<rex::memory::Memory*> g_memory{nullptr};
@@ -132,7 +138,8 @@ inline bool ReadGuestString(uint32_t address, std::string& out) {
 }
 
 // The Lua run in each presentation, after a first line that sets A (window
-// aspect), dx (extra canvas units per side), moveHud and logTree. Lua 5.1; every Gameface call is wrapped in pcall so a missing element or
+// aspect), dx (extra canvas units per side), moveHud, logTree and fastLayout.
+// Lua 5.1. Every Gameface call is wrapped in pcall so a missing element or
 // attribute cannot stop the rest of the presentation's scripts.
 inline constexpr const char kScript[] = R"lua(
 local function out(s) if logTree then pcall(output, "[fitwin] " .. s) end end
@@ -530,6 +537,10 @@ local function pauseFade()
     pcall(setAttribute, fadeCam, "position.z", want)
   end
 end
+-- The host formats the original aspect as 1.7778 or 1.77778. The
+-- initial pass still records authored positions. Once any other aspect
+-- has been used, keep tracking edits even after the player switches back.
+local nativeOnly = fastLayout and math.abs(A - 16/9) < 0.00005
 local function fixMenus()
   -- Tuned live against vanilla 16:9 (build 29 screenshots at 4:3, 2.39 and
   -- 32:9): the covers keep their vanilla visible width at the window edges
@@ -554,6 +565,13 @@ local function fixMenus()
     -- Tell the host a menu is open: menus play small Bink previews (the
     -- Abilities pages), which must not letterbox the whole screen.
     if fixTick % 10 == 0 then pcall(output, "[fitwin-menu]") end
+    -- At the authored aspect the offsets are zero. Do not construct
+    -- child arrays, walk the whole tree or probe every attribute again.
+    -- Keep the periodic movie marker above and the transition camera.
+    if nativeOnly and fixTick > 0 then
+      pauseFade()
+      return
+    end
     spreadMenu(menu)
     if not menu and leftFrame then childMove(leftFrame, "LeftFrame", "^frame_new", -cover) end
     -- Build 42-43 (shop, 2.39:1): the game positions each page's Contents
@@ -677,8 +695,11 @@ if type(GUI) == "table" and not GUI.fitwinHooked then
     frames = frames + 1
     fixTick = frames
     if frames == 1 then out("per-frame re-apply running (" .. screen .. ")") end
-    if frames == 90 then dumpMenu(menu or find(layer, "Foreground", 0), screen) end
+    if logTree and frames == 90 then dumpMenu(menu or find(layer, "Foreground", 0), screen) end
     live()
+    if nativeOnly and math.abs(A - 16/9) >= 0.00005 then
+      nativeOnly = false
+    end
     for i = 1, #hudItems do pcall(applyHud, hudItems[i]) end
     pcall(fixMenus)
   end
@@ -691,9 +712,9 @@ end
 inline std::string BuildScript(float aspect, bool move_hud, bool log_tree) {
   char header[160];
   std::snprintf(header, sizeof(header),
-                "local A, dx, moveHud, logTree = %.4f, %.4f, %s, %s",
+                "local A, dx, moveHud, logTree, fastLayout = %.4f, %.4f, %s, %s, %s",
                 aspect, 360.0 * aspect - 640.0, move_hud ? "true" : "false",
-                log_tree ? "true" : "false");
+                log_tree ? "true" : "false", FastLayout() ? "true" : "false");
   return std::string(header) + kScript;
 }
 
