@@ -93,6 +93,9 @@ rem The RunScript gate: host scripts only run inside the world-update service.
 rem Recomp Lua scripts copied into a separate game folder.
 %CXX% -I"%ROOT%\src" "%~dp0native\test_recomp_scripts.cpp" %CATCH_MAIN% -o "%OUT%\recomp-scripts.exe" || exit /b 1
 "%OUT%\recomp-scripts.exe" %RUN% || exit /b 1
+rem Input device refresh keeps an unchanged list without sorting or rebuilding.
+%CXX% -I"%SDK%\include" -I"%SDK%" "%~dp0native\test_device_refresh.cpp" %CATCH_MAIN% -o "%OUT%\device-refresh.exe" || exit /b 1
+"%OUT%\device-refresh.exe" %RUN% || exit /b 1
 rem The game-side locales loader (src/menu/game_locales.h).
 %CXX% -I"%ROOT%\src" "%~dp0native\test_game_locales.cpp" %CATCH_MAIN% -o "%OUT%\game-locales.exe" || exit /b 1
 "%OUT%\game-locales.exe" %RUN% || exit /b 1
