@@ -350,6 +350,8 @@ def main() -> int:
     import n7_world_gc, n7_lookup
     applied_total += n7_world_gc.apply(GENERATED_DIR)
     applied_total += n7_lookup.apply(GENERATED_DIR)
+    import n8_crowd
+    applied_total += n8_crowd.apply(GENERATED_DIR)
     for name, anchor, replacement in PATCHES:
         marker = MARKER + name + "]"  # MARKER ends with a space
         found = False
