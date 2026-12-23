@@ -225,6 +225,11 @@ extern "C" void FrameLimiterWait_82242628(PPCContext& __restrict ctx, uint8_t* b
   // sub_82B9BEC8. The loop leaves on GpuProgressCheck == 0 (beq 0x8224270C)
   // or once the counter reaches the deadline (blt cr6,0x822426E0 not taken).
   BuildArgBlock(ctx, base);
+  // Only short host waits are affected. If the GPU finishes in the first
+  // few polls, avoid arming a Windows timer with a ~500 us wake-up floor.
+  // Long waits still sleep, allowing the other threads to use both cores.
+  const int32_t sleep_us = fable2::hotfunc::IdleYieldSleepUs();
+  unsigned short_polls_left = 4;
   while (ctx.cr6.lt != 0) {
     ctx.r3.s64 = ctx.r1.s64 + kArgBlock;
     ctx.lr = kRetProgressCheck;
@@ -241,8 +246,10 @@ extern "C" void FrameLimiterWait_82242628(PPCContext& __restrict ctx, uint8_t* b
     // the guest state untouched and delays the wake-up by at most one sleep.
     // 0 (the Windows default) keeps the short PAUSE spin.
     if (ctx.cr6.lt != 0) {
-      const int32_t sleep_us = fable2::hotfunc::IdleYieldSleepUs();
-      if (sleep_us > 0) {
+      if (short_polls_left) {
+        --short_polls_left;
+        SpinPause();
+      } else if (sleep_us > 0) {
         if (!fable2::hotfunc::IdleSleepMicros(sleep_us)) {
           SpinPause();  // no short sleep on this host (pre-1803 Windows)
         }

@@ -62,6 +62,7 @@
 #include "hotfunc/difficulty/difficulty.h"  // the difficulty cards read the pad here
 #include "host_keys.h"  // host key reads (Win32 / SDL3)
 #include "host_pad.h"
+#include "N7PanelState.h"
 #include "mouse_look.h"
 #include "photo_mode_state.h"
 #include "game_locales.h"
@@ -1259,7 +1260,11 @@ inline void on_pad_read(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t 
     g.toggle_prev[u] = all;
   }
 
-  const bool difficulty_blank = u == 0 && fable2::difficulty::OnPadRead(ctx, base, all, p.lx);
+  const bool editing = fable2::padmenu::Blocking();
+#ifdef _WIN32
+  if (u == 0 && fable2::padmenu::Capturing()) fable2::padmenu::ObservePad(p.buttons);
+#endif
+  const bool difficulty_blank = !editing && u == 0 && fable2::difficulty::OnPadRead(ctx, base, all, p.lx);
 
   if (g.suppress_pad && !active()) {
     const bool neutral = p.buttons == 0 && p.lt < 30 && p.rt < 30 && std::abs(int(p.lx)) < 7849 &&
@@ -1267,7 +1272,7 @@ inline void on_pad_read(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t 
                          std::abs(int(p.ry)) < 8689;
     if (neutral) g.suppress_pad = false;
   }
-  if (active() || g.suppress_pad || difficulty_blank) {
+  if (editing || active() || g.suppress_pad || difficulty_blank) {
     REX_STORE_U16(state_ptr + 4, 0);
     REX_STORE_U8(state_ptr + 6, 0);
     REX_STORE_U8(state_ptr + 7, 0);

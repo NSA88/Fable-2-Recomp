@@ -47,8 +47,8 @@
 
 namespace fable2::hotfunc {
 
-inline int32_t IdleYieldSleepUs() {
-  const int32_t sleep_us = fable2::config::Get().idle_yield_sleep_us;
+inline int32_t IdleYieldSleepUs(const fable2::config::Values& values = fable2::config::Get()) {
+  const int32_t sleep_us = values.idle_yield_sleep_us;
   if (sleep_us >= 0) {
     return sleep_us;
   }

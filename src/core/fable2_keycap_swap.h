@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -24,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -40,6 +40,7 @@
 #endif
 
 #include "../gui/prompt_texture.h"
+#include "../input/N7PanelState.h"
 #include "../input/device_routing.h"  // the co-op device assignment picks the mode
 #include "fable2_config.h"            // enable_coop
 #include "keycap_texture_scan.h"
@@ -126,14 +127,17 @@ class KeycapSwap {
   };
 
   struct SlotFlags {
-    std::atomic<bool> off_screen{false};  // not found; skipped until the bank is read again
-    std::atomic<int> served_mode{-1};     // mode the last bank read served
+    // The hook is installed before guest startup. Until a read intersects
+    // this entry there cannot be a live copy to find. The worker consumes
+    // only the old mode's bit, so reads of the new mode during a switch
+    // remain pending for the next switch.
+    std::atomic<unsigned> bank_modes{0};
   };
 
-  static bool ActiveDeviceIsKeyboard() {
+  static bool ActiveDeviceIsKeyboard(uint32_t user) {
     auto* rt = rex::Runtime::instance();
     auto* input = rt ? static_cast<rex::input::InputSystem*>(rt->input_system()) : nullptr;
-    return input && input->ActiveDeviceIsSynthetic(fable2::PromptPlayerIndex());
+    return input && input->ActiveDeviceIsSynthetic(user);
   }
 
   // Which version of the prompts belongs on screen.
@@ -152,18 +156,32 @@ class KeycapSwap {
   // changes for them.
   static int TargetMode() {
     if (fable2::config::Get().enable_coop) {
+      // The N7 device selector is also available in single player. Reserving
+      // an input for player two does not mean they have joined the game.
+      if (padmenu::Enabled()) {
+        const int choice = padmenu::GetChoice(0);
+        const bool keyboard = choice > 2 && ActiveDeviceIsKeyboard(0);
+        return padmenu::KeyboardPrompts(choice, keyboard) ? gui::kPromptKeycap
+                                                        : gui::kPromptController;
+      }
       const fable2::Assignment assignment = fable2::CurrentAssignment();
       return gui::PromptModeForPlayers(assignment.player[0].keyboard,
                                        assignment.player[1].keyboard);
     }
-    return ActiveDeviceIsKeyboard() ? gui::kPromptKeycap : gui::kPromptController;
+    return ActiveDeviceIsKeyboard(0) ? gui::kPromptKeycap : gui::kPromptController;
   }
 
   static bool IsTextureBank(const char* path) {
     if (!path) return false;
-    std::string p(path);
-    for (char& c : p) c = c == '\\' ? '/' : char(std::tolower(static_cast<unsigned char>(c)));
-    return p.find(gui::kTextureBank) != std::string::npos;
+    // The hook also sees every unrelated game read. Avoid allocating and
+    // lowercasing the whole path for each streaming request.
+    const std::string_view p(path), bank(gui::kTextureBank);
+    if (p.size() < bank.size()) return false;
+    return std::search(p.begin(), p.end(), bank.begin(), bank.end(), [](char c, char b) {
+      if (c == '\\') c = '/';
+      if (c >= 'A' && c <= 'Z') c = char(c + ('a' - 'A'));
+      return c == b;
+    }) != p.end();
   }
 
   static void OnFileReadHook(const char* path, uint8_t* buffer, size_t bytes, uint64_t offset,
@@ -181,8 +199,7 @@ class KeycapSwap {
       const uint64_t from = std::max(start, offset);
       const uint64_t to = std::min(end, offset + bytes);
       std::memcpy(buffer + (from - offset), payload.data() + (from - start), to - from);
-      flags_[i].served_mode.store(mode);
-      flags_[i].off_screen.store(false);
+      flags_[i].bank_modes.fetch_or(1u << mode, std::memory_order_release);
     }
   }
 
@@ -217,12 +234,43 @@ class KeycapSwap {
   // Patches the cached copies if they all still hold the old version.
   bool PatchCached(Slot& s, int from, int to) {
     if (s.count == 0) return false;
-    const auto old_bytes = InOrder(s.texture.live[from], s.order);
+    std::vector<uint8_t> old_swapped, new_swapped;
+    if (s.order) old_swapped = InOrder(s.texture.live[from], s.order);
+    const auto& old_bytes = s.order ? old_swapped : s.texture.live[from];
     for (int j = 0; j < s.count; ++j)
       if (std::memcmp(Physical(s.addrs[j]), old_bytes.data(), old_bytes.size()) != 0) return false;
-    const auto new_bytes = InOrder(s.texture.live[to], s.order);
+    if (s.order) new_swapped = InOrder(s.texture.live[to], s.order);
+    const auto& new_bytes = s.order ? new_swapped : s.texture.live[to];
     for (int j = 0; j < s.count; ++j) Patch(s.addrs[j], new_bytes);
     return true;
+  }
+
+  // The SDK precommits the entire 512 MiB host view. Looking at every page
+  // there can fault unused storage into RAM. Merge the three guest physical
+  // heaps (64 KiB, 16 MiB, 4 KiB) using the SDK's physical offsets. If the
+  // heap layout is unknown, retain the original full scan.
+  std::vector<uint8_t> CandidatePages() const {
+    std::vector<uint8_t> pages(kPhysicalSize / kTextureAlignment, 0);
+    for (uint32_t base : {0xA0000000u, 0xC0000000u, 0xE0000000u}) {
+      auto* heap = memory_->LookupHeap(base);
+      if (!heap || heap->heap_base() != base ||
+          heap->heap_type() != rex::memory::HeapType::kGuestPhysical) return {};
+      // PhysicalHeap::GetPhysicalAddress adds a page for the E view.
+      const uint64_t shift = base == 0xE0000000u ? kTextureAlignment : 0;
+      const uint64_t end = heap->heap_size();
+      if (!end || end + shift > kPhysicalSize) return {};
+      for (uint64_t pos = 0; pos < end;) {
+        rex::memory::HeapAllocationInfo info{};
+        if (!heap->QueryRegionInfo(base + static_cast<uint32_t>(pos), &info) ||
+            !info.region_size || info.region_size % kTextureAlignment ||
+            info.region_size > end - pos) return {};
+        if (info.state & rex::memory::kMemoryAllocationCommit)
+          std::fill_n(pages.begin() + (pos + shift) / kTextureAlignment,
+                      info.region_size / kTextureAlignment, uint8_t{1});
+        pos += info.region_size;
+      }
+    }
+    return pages;
   }
 
   void ApplyModeChange(int from, int to) {
@@ -232,8 +280,12 @@ class KeycapSwap {
     std::vector<ScanTarget> targets;
     for (size_t i = 0; i < slots_.size(); ++i) {
       Slot& s = slots_[i];
-      if (flags_[i].off_screen.load() && s.count == 0) continue;
-      if (PatchCached(s, from, to)) {
+      const unsigned bit = 1u << from;
+      const bool read = (flags_[i].bank_modes.fetch_and(~bit, std::memory_order_acquire) & bit) != 0;
+      if (!read && s.count == 0) continue;
+      // A new read may have created additional live copies even if the
+      // previously cached addresses still match.
+      if (!read && PatchCached(s, from, to)) {
         patched += s.count;
         ++cache_hits;
         continue;
@@ -243,7 +295,8 @@ class KeycapSwap {
         targets.push_back({InOrder(s.texture.live[from], order)});
     }
 
-    FindAll(memory_->physical_membase(), kPhysicalSize, targets);
+    if (!targets.empty())
+      FindAll(memory_->physical_membase(), kPhysicalSize, targets, CandidatePages());
     size_t next = 0;
     for (size_t i : scanned) {
       Slot& s = slots_[i];
@@ -252,30 +305,30 @@ class KeycapSwap {
       int hit_order = 0;
       for (int order = 0; order < orders; ++order, ++next)
         if (!hit && targets[next].found > 0) hit = &targets[next], hit_order = order;
-      s.count = hit ? hit->found : 0;
+      s.count = 0;
       if (!hit) {
-        // A bank read during this switch may already have served the new
-        // version, so only a texture served in the old mode is off screen.
-        if (flags_[i].served_mode.load() != to) flags_[i].off_screen.store(true);
         ++off_screen;
         continue;
       }
       s.order = hit_order;
       const auto new_bytes = InOrder(s.texture.live[to], s.order);
-      for (int j = 0; j < s.count; ++j) {
-        s.addrs[j] = kPhysicalView + static_cast<uint32_t>(hit->offsets[j]);
-        Patch(s.addrs[j], new_bytes);
+      for (int j = 0; j < hit->found; ++j) {
+        const auto addr = kPhysicalView + static_cast<uint32_t>(hit->offsets[j]);
+        // Streaming may have recycled a page while the search was running.
+        if (std::memcmp(Physical(addr), hit->bytes.data(), hit->bytes.size()) != 0) continue;
+        s.addrs[s.count++] = addr;
+        Patch(addr, new_bytes);
         ++patched;
       }
-      flags_[i].off_screen.store(false);
-      Log("  found " + s.texture.name);
+      if (s.count) Log("  found " + s.texture.name);
     }
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - started).count();
     const char* names[gui::kPromptModeCount] = {"controller", "keyboard", "dual"};
     Log(std::string(names[to]) + ": patched " + std::to_string(patched) +
         " copies (" + std::to_string(cache_hits) + " cached, " + std::to_string(off_screen) +
-        " textures not on screen) in " + std::to_string(ms) + " ms");
+        " textures not on screen, " + std::to_string(scanned.size()) + " scanned) in " +
+        std::to_string(ms) + " ms");
   }
 
   std::vector<Slot> slots_;

@@ -38,6 +38,7 @@
 #include <rex/input/device_assignment.h>
 
 #include "coop_gate.h"
+#include "N7PadRouting.h"
 #include "fable2_config.h"  // enable_coop, coop_join_in_game_only
 
 REXCVAR_DECLARE(std::string, device_assignment);
@@ -188,6 +189,16 @@ inline std::string ApplyDeviceOverrides(std::string_view assignment,
 // kept as a view into the cvar's live storage, which the console can rewrite
 // under us.
 inline Assignment CurrentAssignment() {
+  if (padmenu::Enabled() && fable2::config::Get().enable_coop) {
+    const auto choices = padmenu::Choices();
+    Assignment current;
+    for (unsigned user = 0; user < 2; ++user) {
+      const auto ch = padmenu::At(choices, user);
+      current.player[user].keyboard = padmenu::Keyboard(ch);
+      current.player[user].gamepad_ordinal = padmenu::Controller(ch) - 1;
+    }
+    return current;
+  }
   static std::mutex mutex;
   static std::string cached_text;
   static Assignment cached;
@@ -287,7 +298,29 @@ class CoopDeviceAssignment final : public rex::input::DeviceAssignment {
       }
     }
 
-    const PlayerDevice pd = CurrentAssignment().player[user_index];
+    const Assignment current = CurrentAssignment();
+    if (padmenu::Enabled()) {
+      // The console's boot pad is never proof a human input device exists.
+      // Keep user 1 out of the front end and wait until user 0 also has
+      // an assigned keyboard or a connected physical pad.
+      const auto matches = [&](const rex::input::DeviceInfo& d, uint32_t user) {
+        const PlayerDevice& pd = current.player[user];
+        if (d.synthetic) {
+          return pd.keyboard && d.id == (user ? kKeyboardDeviceIdP2 : kKeyboardDeviceIdP1);
+        }
+        return pd.gamepad_ordinal >= 0 && d.ordinal == uint32_t(pd.gamepad_ordinal);
+      };
+      if (user_index == 1) {
+        bool first = false;
+        for (const auto& d : devices_) first |= matches(d, 0);
+        if (!first) return;
+      }
+      for (const auto& d : devices_) {
+        if (matches(d, user_index)) out.push_back(d.id);
+      }
+      return;
+    }
+    const PlayerDevice pd = current.player[user_index];
     if (pd.keyboard) {
       const rex::input::DeviceId want =
           user_index == 0 ? kKeyboardDeviceIdP1 : kKeyboardDeviceIdP2;

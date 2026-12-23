@@ -41,6 +41,36 @@ TEST_CASE("FindAll (keycap texture scan)", "[keycap]") {
     fable2::keycap::FindAll(memory.data(), memory.size(), targets);
     CHECK(targets[0].found == 4);
   }
+
+  SECTION("a shared probe still requires the complete texture and honours the page mask") {
+    using namespace fable2::keycap;
+    std::vector<uint8_t> memory(0x4000 + 65, 0);
+    std::vector<ScanTarget> targets(3);
+    targets[0].bytes.assign(256, 0);
+    targets[0].bytes[65] = 2;
+    targets[1].bytes = targets[0].bytes;
+    targets[1].bytes[255] = 1;
+    targets[2].bytes.assign(7, 1);  // Too short for an 8-byte probe.
+    for (int i = 0; i < 4; ++i)
+      std::memcpy(memory.data() + i * 4096, targets[i % 2].bytes.data(), 256);
+    FindAll(memory.data(), memory.size(), targets, {0, 1, 1, 0, 1});
+    REQUIRE(targets[0].found == 1);
+    CHECK(targets[0].offsets[0] == 8192);
+    REQUIRE(targets[1].found == 1);
+    CHECK(targets[1].offsets[0] == 4096);
+    CHECK(targets[2].found == 0);
+  }
+
+  SECTION("a texture may have an entirely blank first page") {
+    using namespace fable2::keycap;
+    std::vector<uint8_t> memory(0x4000, 0);
+    std::vector<ScanTarget> targets(1);
+    targets[0].bytes.assign(0x2000, 0);
+    targets[0].bytes.back() = memory[0x2fff] = 42;
+    FindAll(memory.data(), memory.size(), targets);
+    REQUIRE(targets[0].found == 1);
+    CHECK(targets[0].offsets[0] == 0x1000);
+  }
 }
 
 TEST_CASE("raw BC3 bodies", "[keycap]") {

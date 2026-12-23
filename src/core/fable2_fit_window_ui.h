@@ -44,6 +44,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
+#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -64,7 +65,7 @@ REXCVAR_DEFINE_DOUBLE(fit_window_quad_power, 1.0, "Display",
 REXCVAR_DEFINE_DOUBLE(fit_window_text_power, 1.0, "Display",
                       "With fit_window_native_16x9: the game's own 2D text x "
                       "moves toward the centre by ((16/9)/aspect)^this");
-REXCVAR_DEFINE_BOOL(fit_window_ui_log, true, "Display",
+REXCVAR_DEFINE_BOOL(fit_window_ui_log, false, "Display",
                     "Log [ui-layout] lines: the element tree of each menu "
                     "and HUD screen as it loads, plus Gameface script messages");
 
@@ -77,12 +78,17 @@ namespace fable2::fitwindow::ui {
 
 namespace detail {
 
-// Test builds log the layout whatever fit_window_ui_log says, because L's
-// config file does not reach this cvar. Bump kBuild with each test zip.
-inline constexpr bool kAlwaysLogLayout = true;
+// N7 keeps the original test path available for a direct comparison.
+inline bool FastLayout() {
+  static const bool active = [] {
+    const char* value = std::getenv("FABLE_N7_MENU");
+    return value && value[0] == '1' && value[1] == 0;
+  }();
+  return active;
+}
 inline constexpr int kBuild = 56;
 inline bool LogLayout() {
-  return kAlwaysLogLayout || REXCVAR_GET(fit_window_ui_log);
+  return !FastLayout() || REXCVAR_GET(fit_window_ui_log);
 }
 
 inline std::atomic<rex::memory::Memory*> g_memory{nullptr};
@@ -307,15 +313,24 @@ end
 -- alone. At 16:9 the target is the authored value.
 local first, applied, last, settle, settleN, resent = {}, {}, {}, {}, {}, {}
 local fixTick = 0  -- per-frame counter (the onUpdate hook below)
-local function track(e, key, name, mul, p)
+-- Record layout operations, never the coordinates the animation owns.
+-- All handles and histories are scoped to this presentation.
+local plan, recording, rebuild
+local function track(e, key, name, mul, p, k)
   if not e then return end
-  local v = attr(e, name)
+  k = k or key .. "." .. name
+  if (applied[k] or 0) > 10 then return end
+  local v
+  if fastLayout and first[k] ~= nil then
+    local ok, current = pcall(getAttribute, e, name)
+    if ok and type(current) == "number" then v = current end
+    if not v then rebuild = true end
+  end
+  if not v then v = attr(e, name) end
   if v == nil then return end
-  local k = key .. "." .. name
   if first[k] == nil then first[k] = v applied[k] = 0 end
   -- A value the game puts back every frame (build 8: the Boy and Girl
   -- cards) is one it animates; fighting it only flickers, so give up.
-  if applied[k] > 10 then return end
   local want = mul and first[k] * p or first[k] + p
   if math.abs(v - want) < 0.0005 or (math.abs(v - want) < 0.01 and not (last[k] and math.abs(want + 0.002 - v) < 0.0005)) then
     -- Already reads as wanted, but a value set while the element's own
@@ -362,12 +377,28 @@ local function track(e, key, name, mul, p)
   pcall(setAttribute, e, name, want)
   last[k] = want
   if applied[k] > 10 then
+    rebuild = true  -- childMove may need to descend one level
     out(key .. " " .. name .. " is driven by the game every frame, left alone")
   else
     fout(string.format("%s %s %.2f -> %.2f", key, name, v, want))
   end
 end
-local function nudge(e, key, name, delta) track(e, key, name, false, delta) end
+local function nudge(e, key, name, delta)
+  if not e then return end
+  local k = key .. "." .. name
+  if recording then
+    local old = plan and plan.owners[k]
+    if old and old ~= e then
+      local v = attr(e, name)
+      if v and (not last[k] or math.abs(v - last[k]) >= 0.01) then
+        first[k], last[k], applied[k], settle[k], resent[k] = nil, nil, nil, nil, nil
+      end
+    end
+    recording.owners[k] = e
+    if not recording.untouched then recording[#recording + 1] = {e, key, name, delta, k} end
+  end
+  track(e, key, name, false, delta, k)
+end
 local function scaleBy(e, key, name, f) track(e, key, name, true, f) end
 -- A full-screen plane authored at 1280 wide: widen it to the window.
 local function widen(layer, name)
@@ -500,7 +531,7 @@ local boy = cards and child(cards, "Boy")
 local girl = cards and child(cards, "Girl")
 if screen == "other" and (leftFrame or rightFrame) then screen = "book" end
 out("screen kind now: " .. screen)
-local masks = nil
+local masks, tokens, shadow
 -- Pressing Start shows a 16:9 black box before the book: BackgroundTint
 -- fading in from black. The game draws it at its animated scale while that
 -- runs, so the camera zooms in by the window's extra width while the tint is
@@ -530,6 +561,57 @@ local function pauseFade()
     pcall(setAttribute, fadeCam, "position.z", want)
   end
 end
+-- At zero offset the game already maintains every position. After any
+-- resize that changes the targets, use the general replay path even when
+-- returning to zero so overrides are undone and slide resets are handled.
+local untouched = fastLayout and math.abs(A - 16/9) < 0.00005
+local function snapshot(parent)
+  if not parent then return end
+  local list, copy = kids(parent), {}
+  for i = 1, #list do copy[i] = list[i] end
+  return copy
+end
+local function sameChildren(parent, before)
+  if not parent then return true end
+  local now = kids(parent)
+  if #now ~= #before then return false end
+  for i = 1, #now do if now[i] ~= before[i] then return false end end
+  return true
+end
+local function updateShadow()
+  if not shadow then return end
+  local want = dx > 0.5 and 0 or first["FrontPage/shadow.opacity"]
+  if attr(shadow, "opacity") ~= want then pcall(setAttribute, shadow, "opacity", want) end
+end
+local function replay(waiting)
+  if not plan then return false end
+  if plan.untouched or not sameChildren(layer, plan.layer) then
+    masks, tokens = nil, nil
+    if fadeCam ~= child(layer, "Camera") then fadeCam, fadeSet = nil, nil end
+    leftFrame, rightFrame = find(layer, "LeftFrame", 0), find(layer, "RightFrame", 0)
+    menu, pages = find(layer, "ExpandableMenu", 0), find(layer, "Pages", 0)
+    cards = child(layer, "choosecard")
+    boy, girl = child(cards, "Boy"), child(cards, "Girl")
+    return false
+  end
+  if not sameChildren(pages, plan.pages) or not sameChildren(menu, plan.menu) or
+     not sameChildren(rightFrame, plan.right) then
+    tokens = nil
+    return false
+  end
+  if rebuild or logTree or plan.dx ~= dx or plan.cover ~= cover or
+     plan.page ~= page or plan.card ~= card or plan.bookCover ~= bookCover or
+     plan.paper ~= paper or plan.waiting ~= waiting then return false end
+  -- Refresh nested page components occasionally even when their parent
+  -- handles survive a slide. Avoid a recursive search on this refresh.
+  if fixTick % 30 == 0 then return false end
+  for i = 1, #plan do
+    local op = plan[i]
+    track(op[1], op[2], op[3], false, op[4], op[5])
+  end
+  updateShadow()
+  return true
+end
 local function fixMenus()
   -- Tuned live against vanilla 16:9 (build 29 screenshots at 4:3, 2.39 and
   -- 32:9): the covers keep their vanilla visible width at the window edges
@@ -554,6 +636,18 @@ local function fixMenus()
     -- Tell the host a menu is open: menus play small Bink previews (the
     -- Abilities pages), which must not letterbox the whole screen.
     if fixTick % 10 == 0 then pcall(output, "[fitwin-menu]") end
+    if untouched and fixTick > 0 then pauseFade() return end
+    local bx = boy and girl and attr(boy, "position.x")
+    local waiting = bx and math.abs(bx) > 500
+    if untouched then
+      recording = {untouched=true, owners={}}
+    elseif fastLayout then
+      if replay(waiting) then pauseFade() return end
+      rebuild = false
+      recording = {dx=dx, cover=cover, page=page, card=card, bookCover=bookCover,
+        paper=paper, waiting=waiting, owners={}, layer=snapshot(layer),
+        pages=snapshot(pages), menu=snapshot(menu), right=snapshot(rightFrame)}
+    end
     spreadMenu(menu)
     if not menu and leftFrame then childMove(leftFrame, "LeftFrame", "^frame_new", -cover) end
     -- Build 42-43 (shop, 2.39:1): the game positions each page's Contents
@@ -602,6 +696,7 @@ local function fixMenus()
     -- (FrontPage.Blade.shadow) showed as a grey strip left of the frame on a
     -- wide window, so it is hidden there.
     local fg = child(layer, "Foreground")
+    shadow = nil
     local fp = fg and child(fg, "FrontPage")
     if fp then
       childMove(fp, "FrontPage", ".", page, false)
@@ -612,8 +707,8 @@ local function fixMenus()
         if first["FrontPage/shadow.opacity"] == nil then
           first["FrontPage/shadow.opacity"] = attr(sh, "opacity") or 75
         end
-        local want = dx > 0.5 and 0 or first["FrontPage/shadow.opacity"]
-        if attr(sh, "opacity") ~= want then pcall(setAttribute, sh, "opacity", want) end
+        shadow = sh
+        updateShadow()
       end
     end
     -- On the main menu the character cards wait just off a 16:9 screen, so
@@ -627,8 +722,6 @@ local function fixMenus()
     -- Group x did not draw right after loading, so the card's two faces
     -- (front, back) are moved.
     if boy and girl then
-      local bx = attr(boy, "position.x")
-      local waiting = bx and math.abs(bx) > 500
       local bg, gg = child(boy, "Group"), child(girl, "Group")
       -- The back face is turned, so its x runs the other way: Boy's back
       -- moves +card, its front -card (console tests: the back shows after
@@ -660,8 +753,13 @@ local function fixMenus()
     for i = 1, #masks do
       nudge(masks[i][1], "Mask" .. i .. "/" .. masks[i][2], "position.x", page)
     end
-    local tokens = find(layer, "ReusableTokens", 0)
+    -- Retain negative results as well. A missing token used to trigger a
+    -- complete recursive scan of the presentation on every frame.
+    if not fastLayout or tokens == nil then
+      tokens = find(layer, "ReusableTokens", 0) or false
+    end
     if tokens then nudge(tokens, "ReusableTokens", "position.x", page) end
+    if recording then plan, recording = recording, nil end
     pauseFade()
   end
 end
@@ -677,10 +775,16 @@ if type(GUI) == "table" and not GUI.fitwinHooked then
     frames = frames + 1
     fixTick = frames
     if frames == 1 then out("per-frame re-apply running (" .. screen .. ")") end
-    if frames == 90 then dumpMenu(menu or find(layer, "Foreground", 0), screen) end
+    if logTree and frames == 90 then dumpMenu(menu or find(layer, "Foreground", 0), screen) end
     live()
+    if untouched and math.abs(A - 16/9) >= 0.00005 then
+      untouched = false
+    end
+    if fastLayout and frames == 1 then
+      pcall(output, "[n7-layout] " .. screen .. (untouched and " native" or " cached"))
+    end
     for i = 1, #hudItems do pcall(applyHud, hudItems[i]) end
-    pcall(fixMenus)
+    if not pcall(fixMenus) then recording, plan = nil, nil end
   end
   out("hooked GUI.onUpdate (" .. screen .. ")")
 else
@@ -691,9 +795,9 @@ end
 inline std::string BuildScript(float aspect, bool move_hud, bool log_tree) {
   char header[160];
   std::snprintf(header, sizeof(header),
-                "local A, dx, moveHud, logTree = %.4f, %.4f, %s, %s",
+                "local A, dx, moveHud, logTree, fastLayout = %.4f, %.4f, %s, %s, %s",
                 aspect, 360.0 * aspect - 640.0, move_hud ? "true" : "false",
-                log_tree ? "true" : "false");
+                log_tree ? "true" : "false", FastLayout() ? "true" : "false");
   return std::string(header) + kScript;
 }
 
@@ -781,6 +885,10 @@ inline void OnGamefaceMessage(uint32_t level, uint32_t text) {
   std::string message;
   if (!detail::ReadGuestString(text, message) || message.empty()) return;
   fable2::uievents::OnMessage(message);  // for the console's waitui / boot
+  if (detail::FastLayout() && message.rfind("[n7-layout] ", 0) == 0) {
+    REXLOG_INFO("{}", message);
+    return;
+  }
   if (message.rfind("[fitwin-menu]", 0) == 0) {
     g_menu_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now().time_since_epoch())

@@ -1014,9 +1014,13 @@ const char* SlotLevelName(int code) {
 
 void OnWorldUpdate(PPCContext& ctx, uint8_t* base) {
   ServiceCloseRequest(ctx, base, true);  // a window close on a locked Hardcore hero
-  if (CurrentIndex() >= 0) g_front_end.store(0);  // in game: the menu's object may be gone
-  if (const int now = CurrentIndex(); now >= 0) {
-    g_last_level.store(SlotCode(now, SavingLocked()), std::memory_order_relaxed);
+  // Read one snapshot for the slot label. The transitions below take fresh
+  // readings because they can change the hero's level during this update.
+  if (const uint32_t difficulty = FindComponent(Player1Entity(), 33); Ptr(difficulty)) {
+    g_front_end.store(0);  // in game: the menu's object may be gone
+    const int32_t raw = static_cast<int32_t>(U32(difficulty + 80));
+    g_last_level.store(SlotCode(static_cast<int>(LevelIndex(raw)), raw >= kSavingLockedLevel),
+                       std::memory_order_relaxed);
   }
 
   // New Game: write the chosen level to the new hero once the game is on screen.
@@ -1117,8 +1121,8 @@ int ParseLevel(std::string s) {
 // ASCII from +0x108 (read on disk 2026-11-24: "Hero 1" / "Hero000", "Hero 6" / "Hero005").
 bool ReadHeader(const std::filesystem::path& file, std::string& name, std::string& folder) {
   std::ifstream in(file, std::ios::binary);
-  std::vector<unsigned char> b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  if (b.size() < 0x128) return false;
+  std::array<unsigned char, 0x128> b;
+  if (!in.read(reinterpret_cast<char*>(b.data()), b.size())) return false;
   name.clear();
   for (size_t i = 8; i + 1 < 0x108 && name.size() < 64; i += 2) {
     const unsigned c = (unsigned(b[i]) << 8) | b[i + 1];
@@ -1166,8 +1170,9 @@ void PollSaveSlots() {
   const int pending = g_newgame_level.load();
   const int level =
       pending >= 0 ? SlotCode(pending, g_newgame_lock.load()) : g_last_level.load(std::memory_order_relaxed);
-  for (const auto& profile : fs::directory_iterator(root, ec)) {
-    const fs::path title = profile.path() / "4D5307F1";
+  const fs::directory_iterator end;
+  for (fs::directory_iterator profile(root, ec); !ec && profile != end; profile.increment(ec)) {
+    const fs::path title = profile->path() / "4D5307F1";
     const fs::path data = title / "00000001";
     const fs::path headers = title / "Headers" / "00000001";
     std::error_code e2;
@@ -1175,23 +1180,23 @@ void PollSaveSlots() {
 
     // 1. A save written in this run, in the last 30 s, gets the hero's level next to it.
     if (level >= 0) {
-      for (const auto& slot : fs::directory_iterator(data, e2)) {
+      for (fs::directory_iterator slot(data, e2); !e2 && slot != end; slot.increment(e2)) {
         std::error_code e3;
-        const auto saved = fs::last_write_time(slot.path() / "mainsave.bin", e3);
+        const auto saved = fs::last_write_time(slot->path() / "mainsave.bin", e3);
         if (e3 || saved < g_process_start || fnow - saved > std::chrono::seconds(30)) continue;
-        const fs::path file = slot.path() / kLevelFile;
+        const fs::path file = slot->path() / kLevelFile;
         const auto stamped = fs::last_write_time(file, e3);
         if (!e3 && stamped >= saved) continue;
         std::ofstream(file, std::ios::trunc) << SlotLevelName(level) << "\n";
-        REXSYS_INFO("[difficulty] slot {}: saved on {}", slot.path().filename().string(), SlotLevelName(level));
+        REXSYS_INFO("[difficulty] slot {}: saved on {}", slot->path().filename().string(), SlotLevelName(level));
       }
     }
 
     // 2. The slot names and their levels, for the label.
-    for (const auto& h : fs::directory_iterator(headers, e2)) {
-      if (h.path().extension() != ".header") continue;
+    for (fs::directory_iterator h(headers, e2); !e2 && h != end; h.increment(e2)) {
+      if (h->path().extension() != ".header") continue;
       std::string name, folder;
-      if (!ReadHeader(h.path(), name, folder)) continue;
+      if (!ReadHeader(h->path(), name, folder)) continue;
       std::ifstream in(data / folder / kLevelFile);
       std::string text;
       std::getline(in, text);

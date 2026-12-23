@@ -24,6 +24,7 @@
 
 #include "shadow_receiver.h"
 #include "fable2_config.h"
+#include "fable2_n3_menu.h"
 #include "fable2_patches.h"  // fable2::patches::GuestBase
 #include "mouse_look.h"  // fable2::mouselook (shared host/guest mouse-delta state)
 #include "photo_mode_state.h"  // fable2::photomode::active (photo mode owns the camera)
@@ -600,7 +601,10 @@ bool GuiEveryHfTickEnabled() {
 // anything up; it only updates text twice as often (30 Hz instead of 15 Hz, or
 // 60 Hz with higher_hf_tick_rate). Returning true jumps to the call at
 // 0x82278D40.
-bool fable2_hook_gui_every_tick() { return GuiEveryHfTickEnabled(); }
+bool fable2_hook_gui_every_tick() {
+  fable2::n3menu::HfCheck();  // 0x82278D1C, before the conditional GUI call.
+  return GuiEveryHfTickEnabled();
+}
 
 // ---------------------------------------------------------------------------
 // Interpolation ([patches] interpolation). Cloth follows the body as drawn at
@@ -620,17 +624,17 @@ bool InterpolationEnabled() {
   return enabled;
 }
 
-uint8_t* GuestMem(uint32_t addr) {
-  return fable2::patches::GuestBase() + addr + (addr >= 0xE0000000u ? 0x1000u : 0u);
+uint8_t* GuestMem(uint8_t* base, uint32_t addr) {
+  return base + addr + (addr >= 0xE0000000u ? 0x1000u : 0u);
 }
 
-uint32_t LoadU32(uint32_t addr) {
+uint32_t LoadU32(uint8_t* base, uint32_t addr) {
   uint32_t v;
-  std::memcpy(&v, GuestMem(addr), 4);
+  std::memcpy(&v, GuestMem(base, addr), 4);
   return __builtin_bswap32(v);
 }
 
-float LoadF32(uint32_t addr) { return std::bit_cast<float>(LoadU32(addr)); }
+float LoadF32(uint8_t* base, uint32_t addr) { return std::bit_cast<float>(LoadU32(base, addr)); }
 
 }  // namespace
 
@@ -662,36 +666,37 @@ void fable2_hook_cloth_collider_bone(PPCRegister& r1, PPCRegister& r11,
                                      PPCRegister& r30) {
   constexpr uint32_t kBoneBytes = 48;
   if (!InterpolationEnabled()) return;
-  if (fable2::patches::GuestBase() == nullptr) return;
+  uint8_t* const base = fable2::patches::GuestBase();
+  if (base == nullptr) return;
   const uint32_t inst = r30.u32;
-  const uint32_t cur_pose = LoadU32(inst + 512);
-  const uint32_t prev_pose = LoadU32(inst + 516);
-  const uint32_t interp = LoadU32(inst + 176);
+  const uint32_t cur_pose = LoadU32(base, inst + 512);
+  const uint32_t prev_pose = LoadU32(base, inst + 516);
+  const uint32_t interp = LoadU32(base, inst + 176);
   if (cur_pose == 0 || prev_pose == 0 || interp == 0 || prev_pose == cur_pose) {
     return;
   }
   // Same skeleton (pose+8, the id Pose_BlendForDraw_8222E300 checks against
   // the skeleton's +20) and same bone count (pose+12).
-  const uint32_t cur_count = LoadU32(cur_pose + 12);
-  const uint32_t prev_count = LoadU32(prev_pose + 12);
-  if (LoadU32(cur_pose + 8) != LoadU32(prev_pose + 8) || cur_count == 0 ||
+  const uint32_t cur_count = LoadU32(base, cur_pose + 12);
+  const uint32_t prev_count = LoadU32(base, prev_pose + 12);
+  if (LoadU32(base, cur_pose + 8) != LoadU32(base, prev_pose + 8) || cur_count == 0 ||
       cur_count != prev_count) {
     return;
   }
-  const uint32_t cur_bones = LoadU32(cur_pose + 16);
-  const uint32_t prev_bones = LoadU32(prev_pose + 16);
+  const uint32_t cur_bones = LoadU32(base, cur_pose + 16);
+  const uint32_t prev_bones = LoadU32(base, prev_pose + 16);
   if (cur_bones == 0 || prev_bones == 0) return;
   const uint32_t cur = r11.u32;
   const uint32_t offset = cur - cur_bones;  // wraps if cur < cur_bones
   if (offset % kBoneBytes != 0 || offset / kBoneBytes >= cur_count) return;
-  const float alpha = LoadF32(interp + 16);
+  const float alpha = LoadF32(base, interp + 16);
   if (!(alpha >= 0.0f && alpha < 1.0f)) return;  // 1 = current pose (or NaN)
 
   // A bone is 12 contiguous big-endian floats; guest memory is mapped
   // linearly, so each bone is read and written through one host pointer.
   uint32_t raw_a[12], raw_b[12];
-  std::memcpy(raw_a, GuestMem(prev_bones + offset), sizeof(raw_a));
-  std::memcpy(raw_b, GuestMem(cur), sizeof(raw_b));
+  std::memcpy(raw_a, GuestMem(base, prev_bones + offset), sizeof(raw_a));
+  std::memcpy(raw_b, GuestMem(base, cur), sizeof(raw_b));
   float a[12], b[12];
   for (int i = 0; i < 12; ++i) {
     a[i] = std::bit_cast<float>(__builtin_bswap32(raw_a[i]));
@@ -713,7 +718,7 @@ void fable2_hook_cloth_collider_bone(PPCRegister& r1, PPCRegister& r11,
   for (int i = 0; i < 12; ++i) {
     raw_out[i] = __builtin_bswap32(std::bit_cast<uint32_t>(out[i]));
   }
-  std::memcpy(GuestMem(scratch), raw_out, sizeof(raw_out));
+  std::memcpy(GuestMem(base, scratch), raw_out, sizeof(raw_out));
   r11.u64 = scratch;
 }
 
@@ -743,8 +748,9 @@ void fable2_hook_cloth_collider_bone(PPCRegister& r1, PPCRegister& r11,
 // as before).
 void fable2_hook_cloth_world_transform(PPCRegister& r4, PPCRegister& r30) {
   if (!InterpolationEnabled()) return;
-  if (fable2::patches::GuestBase() == nullptr) return;
-  const uint32_t owner = LoadU32(r30.u32);
+  uint8_t* const base = fable2::patches::GuestBase();
+  if (base == nullptr) return;
+  const uint32_t owner = LoadU32(base, r30.u32);
   if (owner == 0) return;
   r4.u64 = owner + 208;
 }
@@ -807,11 +813,11 @@ void fable2_hook_pubgame_movie_path(PPCRegister& r1) {
 // the game rebuilds it on every call. Toggles: [patches] shadow_near_receiver_uv
 // and shadow_far_receiver_uv.
 namespace {
-fable_receiver::Matrix ReadShadowMatrix(uint32_t address) {
+fable_receiver::Matrix ReadShadowMatrix(uint8_t* base, uint32_t address) {
   fable_receiver::Matrix matrix;
   for (auto& row : matrix) {
     for (float& value : row) {
-      value = LoadF32(address);
+      value = LoadF32(base, address);
       address += sizeof(float);
     }
   }
@@ -819,13 +825,14 @@ fable_receiver::Matrix ReadShadowMatrix(uint32_t address) {
 }
 
 void CorrectShadowReceiver(uint32_t cascade, uint32_t upload) {
-  if (!fable2::patches::GuestBase()) return;
-  auto receiver = ReadShadowMatrix(upload);
-  if (!fable_receiver::correct_uv(receiver, ReadShadowMatrix(cascade + 512))) return;
+  uint8_t* const base = fable2::patches::GuestBase();
+  if (base == nullptr) return;
+  auto receiver = ReadShadowMatrix(base, upload);
+  if (!fable_receiver::correct_uv(receiver, ReadShadowMatrix(base, cascade + 512))) return;
   // Only the U and V camera-forward coefficients change in the staged upload.
   for (unsigned row = 0; row < 2; ++row) {
     const auto bits = __builtin_bswap32(std::bit_cast<uint32_t>(receiver[row][3]));
-    std::memcpy(GuestMem(upload + row * 16 + 12), &bits, sizeof(bits));
+    std::memcpy(GuestMem(base, upload + row * 16 + 12), &bits, sizeof(bits));
   }
 }
 }  // namespace
