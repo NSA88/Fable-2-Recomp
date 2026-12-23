@@ -42,7 +42,7 @@ rem Declaration order, not Catch2's default random order, so the output reads
 rem like the source.
 set "RUN=--order decl"
 rem The SDK's own thirdparty headers, pulled in by its cvar and ppc/context includes.
-set SDK_DEPS=-I"%SDK%\thirdparty\fmt\include" -I"%SDK%\thirdparty\simde" -I"%SDK%\thirdparty\spdlog\include"
+set SDK_DEPS=-I"%SDK%\thirdparty\fmt\include" -I"%SDK%\thirdparty\simde" -I"%SDK%\thirdparty\spdlog\include" -I"%SDK%\thirdparty\imgui"
 
 %CXX% -I"%SDK%\include" "%~dp0native\test_clocked_audio_sink.cpp" %CATCH_MAIN% -o "%OUT%\audio.exe" || exit /b 1
 "%OUT%\audio.exe" %RUN% || exit /b 1
