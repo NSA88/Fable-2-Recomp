@@ -23,4 +23,4 @@ Nothing. The built release contains the changes. The `FABLE_N8_NO_*` switches ar
 - The game's real frame rate was not measured for this pass on the reference machine; only synthetic correctness and timing tests and builds were run here. A playtest on the target hardware is still needed to see the effect in busy scenes.
 - The native pose and packet helpers target AVX2-capable x86-64 CPUs (the Haswell reference machine has AVX2). They are not a general non-AVX2 build.
 - A first-time Vulkan pipeline compilation can still cause a long single frame; the cache reduces repeat occurrences but cannot hide a driver compile that has never been seen before.
-- Audio underruns and Lua interpreter time not spent in table lookup remain possible and are listed in the technical notes.
+- Audio underruns remain possible during very long frame hitches; the release start wrapper now uses the same 16-frame queue, high-priority audio worker and disabled XMA worker wake/mix yield that the earlier N8 tests used. Lua interpreter time not spent in table lookup also remains open and is listed in the technical notes.
