@@ -15,7 +15,13 @@ def transform(text):
     end = text.index("\n}", start) + 2
     body = text[start:end]
     original = body
-    edits = []
+    # Use one sample for both outputs. The original seed and +444 store
+    # precede this register copy. The reach gate and distance fade follow it.
+    anchor = "\t// fmadds f11,f13,f27,f0\n"
+    call = ("\tctx.f13.f64 = fable2::lighting::RealtimeSample(ctx.r31.u32, ctx.f12.f64, "
+            "ctx.f28.f64, ctx.f27.f64, ctx.f29.f64);\n")
+    original = original.replace(call, "")
+    edits = [(anchor, call)]
     for reg, offset in ((13, 452), (8, 448)):
         anchor = f"\t// stfs f{reg},{offset}(r31)\n"
         call = f"\tctx.f{reg}.f64 = fable2::lighting::HalfModulation(ctx.f{reg}.f64);\n"
@@ -28,9 +34,12 @@ def transform(text):
         if expected.count(anchor) != 1:
             raise ValueError("Unexpected light output store")
         expected = expected.replace(anchor, call + anchor)
-    if body == expected and text[:start].endswith(HEADER) and text.count(HEADER) == 1:
-        return text
-    if body != original or HEADER in text or "HalfModulation(" in text:
+    if text[:start].endswith(HEADER) and text.count(HEADER) == 1:
+        if body == expected:
+            return text
+        if body == expected.replace(edits[0][1], ""):
+            return text[:start] + expected + text[end:]
+    if body != original or HEADER in text or "HalfModulation(" in text or "RealtimeSample(" in text:
         raise ValueError("Partial light adjustment")
     return text[:start] + HEADER + expected + text[end:]
 
