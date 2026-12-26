@@ -192,6 +192,7 @@ if(TARGET fable_2_recomp)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/n7_lookup.py
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/n8_crowd.py
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/n8_lod.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/n8_schedule.py
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "Applying recomp-level patches to generated code"
         VERBATIM

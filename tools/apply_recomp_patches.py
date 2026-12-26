@@ -354,6 +354,8 @@ def main() -> int:
     applied_total += n8_crowd.apply(GENERATED_DIR)
     import n8_lod
     applied_total += n8_lod.apply(GENERATED_DIR)
+    import n8_schedule
+    applied_total += n8_schedule.apply(GENERATED_DIR)
     for name, anchor, replacement in PATCHES:
         marker = MARKER + name + "]"  # MARKER ends with a space
         found = False
