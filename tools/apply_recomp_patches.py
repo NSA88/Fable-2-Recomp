@@ -356,6 +356,8 @@ def main() -> int:
     applied_total += n8_lod.apply(GENERATED_DIR)
     import n8_schedule
     applied_total += n8_schedule.apply(GENERATED_DIR)
+    import m1_lua_array
+    applied_total += m1_lua_array.apply(GENERATED_DIR)
     import m1_pool
     applied_total += m1_pool.apply(GENERATED_DIR)
     import m1_pose

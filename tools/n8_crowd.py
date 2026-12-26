@@ -91,8 +91,11 @@ def _fast_lookup():
 
 
 def _fast_dispatch(generated_dir):
+    import m1_lua_array
     part, name, expected = _DISPATCH
-    body = _extract(_read_lines(generated_dir, part), name)
+    # Verify the original helper even when its caller already has an array fast path.
+    raw = m1_lua_array.transform(_read_lines(generated_dir, part), part, False)
+    body = _extract(raw, name)
     if sha256(body.encode("utf-8")).hexdigest() != expected:
         raise ValueError("N8 crowd: generated DispatchValueType body changed")
     head = _head(name)
@@ -251,6 +254,9 @@ def apply(generated_dir):
         raw = path.read_bytes()
         crlf = b"\r\n" in raw
         text = raw.decode("utf-8").replace("\r\n", "\n")
+        if part == 36:
+            import m1_lua_array
+            text = m1_lua_array.transform(text, part, False)
         head = _head(target)
         block = _helper_block(generated_dir, target)
         if _BEGIN in text or _END in text:
