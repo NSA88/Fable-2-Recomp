@@ -356,6 +356,8 @@ def main() -> int:
     applied_total += n8_lod.apply(GENERATED_DIR)
     import n8_schedule
     applied_total += n8_schedule.apply(GENERATED_DIR)
+    import m1_texture_heap
+    applied_total += m1_texture_heap.apply(GENERATED_DIR)
     import m1_texture_decode
     applied_total += m1_texture_decode.apply(GENERATED_DIR)
     import m1_texture_residency
