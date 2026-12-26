@@ -370,6 +370,8 @@ def main() -> int:
     applied_total += m1_texture_residency.apply(GENERATED_DIR)
     import m1_collision
     applied_total += m1_collision.apply(GENERATED_DIR)
+    import m2_light
+    applied_total += m2_light.apply(GENERATED_DIR)
     for name, anchor, replacement in PATCHES:
         marker = MARKER + name + "]"  # MARKER ends with a space
         found = False

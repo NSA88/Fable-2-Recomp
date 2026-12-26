@@ -200,6 +200,7 @@ if(TARGET fable_2_recomp)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/m1_texture_decode.py
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/m1_texture_residency.py
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/m1_collision.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/m2_light.py
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "Applying recomp-level patches to generated code"
         VERBATIM
