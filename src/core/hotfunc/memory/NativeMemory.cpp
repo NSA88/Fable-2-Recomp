@@ -148,16 +148,32 @@ inline uint32_t FillWord(uint32_t v) {
   ctx.r4.u64 += n - (rem ? 1 : width);
 }
 
+// Keep spill collisions on the guest path (Fable-2-Recomp #311 by
+// delta4o, following NSA88's #301). A physical or XEX alias can overwrite
+// the saved return value even when the guest addresses look disjoint.
+// The caller has already checked that dst is a single, non-wrapping span.
+inline bool CoversReturnSlot(uint32_t dst, uint32_t size, uint32_t slot) {
+  if (!Flat(slot, 8)) return true;
+  if (!size) return false;
+  if (dst >= 0xa0000000u && slot >= 0xa0000000u) {
+    dst = Physical(dst);
+    slot = Physical(slot);
+  } else if ((dst >> 29) == 4 && (slot >> 29) == 4) {
+    dst &= 0x0fffffffu;
+    slot &= 0x0fffffffu;
+  }
+  return uint64_t(dst) + size > slot && uint64_t(slot) + 8 > dst;
+}
+
 [[gnu::noinline]] void CopyMappedOrOverlapping(PPCContext& __restrict ctx, uint8_t* base) {
   const uint32_t d = ctx.r3.u32, s = ctx.r4.u32, n = ctx.r5.u32;
   const bool overlap = Overlap(d,s,n);
   // A short, 8-byte-aligned copy is already cheap in the generated code.
-  if (!SafePair(d,s,n) || (overlap &&
+  if (!SafePair(d,s,n) || CoversReturnSlot(d, n, ctx.r1.u32 - 8) || (overlap &&
       (d >= s || d < 4096 || n < 64 || (n < 128 && ((s-d)&7)==0)))) [[unlikely]] {
     return __imp__MemCpy_SdkRuntime_82CA2C60(ctx,base);
   }
-  // Match the stack spill exactly once. Reload it even when the output
-  // overlaps that slot, just as ld r3,-8(r1) in the guest does.
+  // Preserve the guest spill and reload on the remaining native copies.
   REX_STORE_U64(ctx.r1.u32-8,ctx.r3.u64);
   if (overlap) [[unlikely]] {
     std::memmove(REX_RAW_ADDR(d),REX_RAW_ADDR(s),n);
