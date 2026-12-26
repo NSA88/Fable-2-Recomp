@@ -356,6 +356,10 @@ def main() -> int:
     applied_total += n8_lod.apply(GENERATED_DIR)
     import n8_schedule
     applied_total += n8_schedule.apply(GENERATED_DIR)
+    import m1_texture_decode
+    applied_total += m1_texture_decode.apply(GENERATED_DIR)
+    import m1_texture_residency
+    applied_total += m1_texture_residency.apply(GENERATED_DIR)
     import m1_collision
     applied_total += m1_collision.apply(GENERATED_DIR)
     for name, anchor, replacement in PATCHES:
