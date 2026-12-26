@@ -12,15 +12,28 @@ namespace fable2::fx {
 namespace trail {
 struct Block {
   uint32_t address, bytes;
-  bool valid() const {
-    // Limit this path to continuous RAM. Exclude MMIO, wrapping and aliases
-    // of the physical aperture with a different host address adjustment.
+  // The supported ReXGlue map uses separate virtual views of the
+  // same storage for 0x8/0x9 and for 0xA-0xB/0xC-0xD. Never batch a
+  // range straddling a view boundary, MMIO or the adjusted 0xE view.
+  constexpr bool valid() const {
+    if (address < 0x100u || !bytes) return false;
     const uint64_t end = uint64_t(address) + bytes;
-    return address >= 0x100u && (end <= 0x7f000000u ||
-           (address >= 0x80000000u && end <= 0xe0000000u));
+    if (address < 0x80000000u) return end <= 0x7f000000u;
+    if (address < 0x90000000u) return end <= 0x90000000u;
+    if (address < 0xa0000000u) return end <= 0xa0000000u;
+    if (address < 0xc0000000u) return end <= 0xc0000000u;
+    return end <= 0xe0000000u;
   }
-  bool overlaps(Block b) const {
-    return address < b.address + b.bytes && b.address < address + bytes;
+  // For overlap checks only. Keep the original guest address for all
+  // accesses. Both blocks have already passed valid().
+  constexpr uint32_t backing() const {
+    if (address >= 0xc0000000u) return address - 0x20000000u;
+    if (address >= 0x90000000u && address < 0xa0000000u) return address - 0x10000000u;
+    return address;
+  }
+  constexpr bool overlaps(Block b) const {
+    const auto aStart = backing(), bStart = b.backing();
+    return aStart < bStart + b.bytes && bStart < aStart + bytes;
   }
 };
 
