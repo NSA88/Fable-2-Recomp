@@ -120,6 +120,9 @@ extern "C" void MainRenderLoop_82B9CD68(PPCContext& ctx, uint8_t* base) {
       std::chrono::duration_cast<std::chrono::microseconds>(
           std::chrono::steady_clock::now().time_since_epoch())
           .count());
+#ifdef FABLE2_M3_MEASUREMENT
+  fable2::measure::Settings();
+#endif
   if (fable2::fpsmeter::enabled()) {
     static std::atomic<uint64_t> calls{0};
     static std::atomic<int64_t> window_start_us{0};

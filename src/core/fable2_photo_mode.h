@@ -65,6 +65,9 @@
 #include "N7PanelState.h"
 #include "mouse_look.h"
 #include "photo_mode_state.h"
+#ifdef FABLE2_M3_MEASUREMENT
+#include "m3_phase_trace.h"
+#endif
 #include "photo_mode_dof.h"
 #include "game_locales.h"
 #include "world_thread.h"
@@ -1282,7 +1285,13 @@ extern "C" void GameWorldState_Update_821D43D8(PPCContext& ctx, uint8_t* base) {
   // second of the world coming up. world_is_top() clobbers ctx, so it is
   // sampled before the hook runs, while r3 is still the GameWorldState `this`,
   // and ctx is restored afterwards.
-  if (fable2::config::Get().enable_coop) {
+  const bool coop = fable2::config::Get().enable_coop;
+#ifdef FABLE2_M3_MEASUREMENT
+  const bool trace = fable2::measure::Mapping() != nullptr;
+#else
+  constexpr bool trace = false;
+#endif
+  if (coop || trace) {
     constexpr int64_t kSampleIntervalMs = 250;
     static int64_t last_sample_ms = 0;
     const int64_t now = fable2::coop::NowMs();
@@ -1292,7 +1301,10 @@ extern "C" void GameWorldState_Update_821D43D8(PPCContext& ctx, uint8_t* base) {
       const PPCContext saved = ctx;
       const bool top = fable2::photomode::detail::world_is_top(ctx, base, self);
       ctx = saved;
-      fable2::coop::NoteWorldSample(top, now);
+      if (coop) fable2::coop::NoteWorldSample(top, now);
+#ifdef FABLE2_M3_MEASUREMENT
+      if (trace) fable2::measure::World(top, fable2::photomode::active());
+#endif
     }
   }
   fable2::photomode::on_world_update(ctx, base);
