@@ -383,16 +383,14 @@ class Writer {
     const double t_ms = static_cast<double>(row.end_us - first_end_us_) / 1000.0;
     const double frame_ms = row.frame_us / 1000.0;
     auto ms = [&row](FrameZone zone) { return row.zone_us[Zone(zone)] / 1000.0; };
-    char line[256];
-    std::snprintf(line, sizeof(line),
-                  "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%c\n", t_ms,
-                  frame_ms, ms(FrameZone::kIdle), ms(FrameZone::kRegWait),
-                  ms(FrameZone::kLimiter), ms(FrameZone::kDraw), ms(FrameZone::kFenceWait),
-                  ms(FrameZone::kPipelineWait), ms(FrameZone::kPresent),
-                  row.zone_calls[Zone(FrameZone::kDraw)], row.events.texture_loads,
-                  row.events.upload_kb, row.events.shader_translations,
-                  row.events.pipelines_created, static_cast<char>(state));
-    pending_frames_ += line;
+    auto us = [&row](FrameZone zone) { return row.zone_us[Zone(zone)]; };
+    perf::AppendFrameRow(pending_frames_, row.end_us - first_end_us_,
+                         {row.frame_us, us(FrameZone::kIdle), us(FrameZone::kRegWait),
+                          us(FrameZone::kLimiter), us(FrameZone::kDraw), us(FrameZone::kFenceWait),
+                          us(FrameZone::kPipelineWait), us(FrameZone::kPresent)},
+                         {row.zone_calls[Zone(FrameZone::kDraw)], row.events.texture_loads,
+                          row.events.upload_kb, row.events.shader_translations,
+                          row.events.pipelines_created}, state);
 
     const bool stutter = detector_.Add(frame_ms);
     totals_.all_ms.push_back(frame_ms);

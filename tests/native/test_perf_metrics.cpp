@@ -444,3 +444,33 @@ TEST_CASE("Game state for the session log", "[perf-metrics]") {
 
   ps::Reset();
 }
+
+TEST_CASE("The session writer retains the recorder's microseconds and event order") {
+  using namespace fable2::perf;
+  std::string csv;
+  AppendFrameRow(csv, 1110001, {0, 1, 21, 302, 4056, 789, 999, 1000}, {1, 2, 3, 4, 5},
+                 GameState::kGameplay);
+  CHECK(csv == "1110.001,0.000,0.001,0.021,0.302,4.056,0.789,0.999,1.000,1,2,3,4,5,G\n");
+  std::array<uint32_t, 8> times;
+  times.fill(UINT32_MAX);
+  std::array<uint32_t, 5> counts;
+  counts.fill(UINT32_MAX);
+  AppendFrameRow(csv, UINT64_MAX, times, counts, GameState::kPhotoMode);
+  CHECK(csv.find("\n18446744073709551.615,4294967.295,") != std::string::npos);
+  CHECK(csv.ends_with(",4294967295,P\n"));
+}
+
+TEST_CASE("Stutter history agrees with the rolling queue across wraparound") {
+  using namespace fable2::perf;
+  StutterDetector detector;
+  std::deque<double> history;
+  double sum = 0;
+  for (int i = 0; i < 900; ++i) {
+    const double ms = i % 23 == 0 ? 110.0 : (1 + (i * 13) % 70) + 0.333;
+    const bool expected = history.size() >= 5 && ms >= 50 && ms > 2 * (sum / history.size());
+    CHECK(detector.Add(ms) == expected);
+    sum += ms;
+    history.push_back(ms);
+    if (history.size() > 30) { sum -= history.front(); history.pop_front(); }
+  }
+}

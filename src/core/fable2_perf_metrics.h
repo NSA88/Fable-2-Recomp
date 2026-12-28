@@ -25,6 +25,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -64,27 +66,56 @@ enum class GameState : char {
   kPhotoMode = 'P', // photo mode is on
 };
 
+// The recorder stores integer microseconds already. Format directly into
+// the session string, independent of the current numeric locale. A uint64
+// needs at most 20 digits; the fractional part is exactly three digits.
+inline void AppendFrameRow(std::string& out, uint64_t elapsed_us,
+                           const std::array<uint32_t, 8>& times_us,
+                           const std::array<uint32_t, 5>& counts, GameState state) {
+  char line[24 + 8 * 13 + 5 * 11 + 2];
+  char* next = line;
+  auto time = [&](uint64_t us) {
+    next = std::to_chars(next, next + 20, us / 1000).ptr;
+    *next++ = '.';
+    *next++ = static_cast<char>('0' + us / 100 % 10);
+    *next++ = static_cast<char>('0' + us / 10 % 10);
+    *next++ = static_cast<char>('0' + us % 10);
+    *next++ = ',';
+  };
+  time(elapsed_us);
+  for (auto us : times_us) time(us);
+  for (auto value : counts) {
+    next = std::to_chars(next, next + 10, value).ptr;
+    *next++ = ',';
+  }
+  *next++ = static_cast<char>(state);
+  *next++ = '\n';
+  out.append(line, static_cast<size_t>(next - line));
+}
+
 // Flags a frame as a stutter against the moving average of the frames before it.
 class StutterDetector {
  public:
   // Adds one frame; true when it is a stutter.
   bool Add(double frame_ms) {
     bool stutter = false;
-    if (window_.size() >= kStutterMinHistory) {
-      const double average = sum_ / static_cast<double>(window_.size());
+    if (used_ >= kStutterMinHistory) {
+      const double average = sum_ / static_cast<double>(used_);
       stutter = frame_ms >= kStutterFloorMs && frame_ms > kStutterRatio * average;
     }
-    window_.push_back(frame_ms);
+    // Preserve the original add-then-subtract order, including rounding.
     sum_ += frame_ms;
-    if (window_.size() > kStutterWindow) {
-      sum_ -= window_.front();
-      window_.pop_front();
-    }
+    if (used_ == kStutterWindow) sum_ -= window_[next_];
+    else ++used_;
+    window_[next_] = frame_ms;
+    if (++next_ == kStutterWindow) next_ = 0;
     return stutter;
   }
 
  private:
-  std::deque<double> window_;
+  std::array<double, kStutterWindow> window_{};
+  size_t used_ = 0;
+  size_t next_ = 0;
   double sum_ = 0.0;
 };
 
