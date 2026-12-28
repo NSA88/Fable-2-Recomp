@@ -50,6 +50,7 @@
 #include <vector>
 
 #include "fable2_console_replies.h"
+#include "fable2_console_input.h"
 #include "fable2_console_status.h"
 #include "fable2_f5_lua.h"
 #include "host_keys.h"  // host key reads (Win32 / SDL3); also pulled in by fable2_f5_lua.h
@@ -2422,18 +2423,10 @@ inline void hold_paused(uint8_t* base, bool file_mode) {
   auto last_state = Clock::now();
   while (s.paused && !s.step_frames) {
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
-    std::error_code ec;
-    const auto in = s.root / "console" / "in.txt";
-    if (file_mode && fs::exists(in, ec)) {
-      std::string text;
-      {
-        std::ifstream f(in, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        text = ss.str();
+    if (file_mode) {
+      if (auto text = fable2::console::TakeInput(s.root / "console" / "in.txt")) {
+        enqueue_text(*text);
       }
-      fs::remove(in, ec);
-      enqueue_text(text);
     }
     std::string line;
     {

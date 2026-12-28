@@ -97,3 +97,37 @@ TEST_CASE("IsQueueDroppedLine finds the waitui timeout that cleared the queue", 
   CHECK_FALSE(IsQueueDroppedLine("[waitui] ERR usage: waitui <event> [timeout]"));
   CHECK_FALSE(IsQueueDroppedLine("[lua] = \"queued commands dropped\""));
 }
+
+#include <chrono>
+#include "core/fable2_console_input.h"
+
+TEST_CASE("The file console takes a complete scenario once and leaves failed inputs alone", "[console]") {
+  namespace fs = std::filesystem;
+  using fable2::console::TakeInput;
+  auto path = fs::temp_directory_path() / ("fable-console-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  REQUIRE(fs::create_directory(path));
+  struct Cleanup {
+    fs::path path;
+    ~Cleanup() {
+      std::error_code ec;
+      fs::remove(path / "in.txt", ec);
+      fs::remove(path, ec);
+    }
+  } cleanup{path};
+  const auto file = path / "in.txt";
+  CHECK_FALSE(TakeInput(file));
+  REQUIRE(fs::create_directory(file));
+  CHECK_FALSE(TakeInput(file));
+  REQUIRE(fs::is_directory(file));
+  REQUIRE(fs::remove(file));
+  for (const std::string input : {std::string{}, std::string("status\r\necho end\n")}) {
+    std::ofstream stream(file, std::ios::binary);
+    stream.write(input.data(), input.size());
+    stream.close();
+    REQUIRE(stream.good());
+    auto command = TakeInput(file);
+    REQUIRE(command.has_value());
+    CHECK(*command == input);
+    CHECK_FALSE(TakeInput(file));
+  }
+}

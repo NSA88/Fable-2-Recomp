@@ -31,8 +31,14 @@ class FakeGame:
         in_file = self.console / "in.txt"
         while not self.stopping.is_set():
             if in_file.exists():
-                text = in_file.read_text(encoding="utf-8")
-                in_file.unlink()
+                try:
+                    text = in_file.read_text(encoding="utf-8")
+                    in_file.unlink()
+                except (PermissionError, FileNotFoundError):
+                    # Mirror the file console. A Windows rename can briefly
+                    # deny access, or the sender may have withdrawn the file.
+                    self.stopping.wait(0.005)
+                    continue
                 self.taken.append(text)
                 lines = list(self.replies)
                 last = text.splitlines()[-1]
