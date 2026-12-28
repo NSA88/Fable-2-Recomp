@@ -59,6 +59,7 @@
 #include "coop_gate.h"  // co-op: publish "gameplay is running" for device routing
 #include "fable2_config.h"
 #include "fable2_frame_capture.h"
+#include "fable2_perf_state.h"  // the session log's gameplay / menu / photo mode state
 #include "hotfunc/difficulty/difficulty.h"  // the difficulty cards read the pad here
 #include "host_keys.h"  // host key reads (Win32 / SDL3)
 #include "host_pad.h"
@@ -1285,13 +1286,18 @@ extern "C" void GameWorldState_Update_821D43D8(PPCContext& ctx, uint8_t* base) {
   // second of the world coming up. world_is_top() clobbers ctx, so it is
   // sampled before the hook runs, while r3 is still the GameWorldState `this`,
   // and ctx is restored afterwards.
-  const bool coop = fable2::config::Get().enable_coop;
 #ifdef FABLE2_M3_MEASUREMENT
   const bool trace = fable2::measure::Mapping() != nullptr;
 #else
   constexpr bool trace = false;
 #endif
-  if (coop || trace) {
+  //
+  // The performance session log (src/core/fable2_perf_state.h) takes the same
+  // sample while it runs, with whether photo mode is on, to tell gameplay from
+  // menus and loading.
+  const bool sample_coop = fable2::config::Get().enable_coop;
+  const bool sample_perf = fable2::perfstate::Wanted();
+  if (sample_coop || sample_perf || trace) {
     constexpr int64_t kSampleIntervalMs = 250;
     static int64_t last_sample_ms = 0;
     const int64_t now = fable2::coop::NowMs();
@@ -1301,7 +1307,12 @@ extern "C" void GameWorldState_Update_821D43D8(PPCContext& ctx, uint8_t* base) {
       const PPCContext saved = ctx;
       const bool top = fable2::photomode::detail::world_is_top(ctx, base, self);
       ctx = saved;
-      if (coop) fable2::coop::NoteWorldSample(top, now);
+      if (sample_coop) fable2::coop::NoteWorldSample(top, now);
+      if (sample_perf) {
+        const bool photo =
+            fable2::photomode::detail::st().phase == fable2::photomode::detail::Phase::kOn;
+        fable2::perfstate::NoteWorldSample(top, photo, fable2::perfstate::NowMs());
+      }
 #ifdef FABLE2_M3_MEASUREMENT
       if (trace) fable2::measure::World(top, fable2::photomode::active());
 #endif

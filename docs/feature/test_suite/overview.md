@@ -14,18 +14,11 @@ There are five groups:
 - **Native tests (C++).** Checks on the game's own code that can run without the game. These only run on Windows.
 - **Repository checks.** Every pull request checks that new function names follow the project's naming rules, and that no file from the game was ever added to the project.
 
-## Known problems
+## Tool regressions
 
-Fifteen tests describe bugs that haven't been fixed yet. Each one checks for the *correct* behaviour and is marked "expected to fail", so the suite stays green. When someone fixes the bug, that test starts passing and reminds them to remove the mark.
+Fifteen checks that previously documented known failures now run as ordinary tests. They cover the tools that generate code, check build inputs, write Windows release metadata and send control commands. A regression in any of these cases now fails the suite.
 
-The problems are all in developer tools, not in the game. The most important ones:
-
-- **The speed-up copy generator could overwrite hand-made work** if an editor adds an invisible marker (a "byte order mark") to the start of a hand-tuned file.
-- **The build-number tool doesn't give the same result twice** for short file paths, which is the one thing it is meant to do.
-- **The version-information tool writes one value back to front,** so programs that read it may not find the version details.
-- **The SDK preparation tool gives a misleading "libmspack is missing" message** when the real problem is an empty repository or a submodule that was never downloaded.
-
-The technical notes list all fifteen.
+[Technical notes and reproduction steps](technical.md#tool-regressions)
 
 ## What isn't checked
 

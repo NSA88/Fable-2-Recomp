@@ -389,7 +389,9 @@ constexpr uint32_t kCloneSize = 256;   // element object
 constexpr uint32_t kDrawSize = 1024;    // draw object (>=672 bytes)
 constexpr uint32_t kSubSize = 128;      // glyph sub-item object
 
-// Legacy clone anchors stay unset while the clone path is disabled.
+// Anchor for the element-clone append (append_segment). That path is disabled
+// (nothing calls append_segment; the append now shifts glyphs in
+// UIFont_EmitGlyphQuad), so nothing sets these any more and they stay 0.
 inline uint32_t& last_drawn_el() {
   static uint32_t v = 0;
   return v;
@@ -810,7 +812,6 @@ extern "C" void ProcessAndProcessAndProcess758_82C52A80(PPCContext& __restrict c
 // ===========================================================================
 
 extern "C" void UITextElement_Draw(PPCContext& __restrict ctx, uint8_t* base) {
-  // The disabled clone path needs no per-draw list or anchor.
   if (fable2::textappend::probe_on()) {
     static std::atomic<int> n{0};
     const int step = fable2::textappend::every() > 0 ? fable2::textappend::every() : 40;
