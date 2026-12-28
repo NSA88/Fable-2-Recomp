@@ -32,6 +32,7 @@ class DrawList {
   }
   bool less(int i, int j) const { return read(i).depth() < read(j).depth(); }
   void exchange(int i, int j) {
+    if (i == j) return;
     auto entry = read(i);
     write(i, read(j));
     write(j, entry);
@@ -128,13 +129,21 @@ class DrawList {
     }
     for (int i = first + 1; i < end; ++i) {
       auto entry = read(i);
+      const auto key = entry.depth();
+      // Retain the guest's first comparison even with unordered keys.
+      // Sorted runs need no writes. For long insertions, shift once.
       int j = i;
-      // The first comparison takes precedence even for unordered keys.
-      if (entry.depth() < read(first).depth()) {
-        for (; j > first; --j) write(j, read(j - 1));
+      if (key < read(first).depth()) {
+        j = first;
       } else {
-        for (; j > first && entry.depth() < read(j - 1).depth(); --j)
-          write(j, read(j - 1));
+        while (j > first && key < read(j - 1).depth()) --j;
+        if (j == i) continue;
+      }
+      if (i - j <= 3) {
+        for (int k = i; k > j; --k) write(k, read(k - 1));
+      } else {
+        auto* start = data + j * sizeof(Entry);
+        std::memmove(start + sizeof(Entry), start, (i - j) * sizeof(Entry));
       }
       write(j, entry);
     }

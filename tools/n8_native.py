@@ -87,3 +87,53 @@ def sweep(text):
             raise ValueError('Ambiguous sweep region')
         body=body.replace(old,new)
     return prefix+'#include "SweepQuery.h"\nDEFINE_REX_FUNC(sub_82DFC6A8)'+body
+
+# Scene pass and state-stack call sites on the reviewed M3 inputs. Reject
+# drift before inlining any guest operations. Keep trace-enabled calls intact.
+scene_units = {
+    11: '33095bcf6b3e4369771763a79a0cc00a0443b298ef264c61e97c8d20a3279898',
+    100: '62306383387330afafb1549031d9f8d29eeecb68531ad1afccbe658cc845509c',
+    129: 'a7e998f04302336e56465dbf8a2e8f49731fe2b46d48c9431eff864f57c5a7b8',
+    135: '8e84b3a3284e34853ba6b32e31a4f44a4fb152234914a1bc9d6effe8d621b380',
+}
+
+plane_targets = (
+    (18, 'ProcessAndProcessAndProcess624_82236338',
+     'c54ca9ec65a718d9d187c98206207885978a92fece2509e98290c1fe2104fa03'),
+    (287, 'ProcessAndProcessAndProcess1008_82201DE8',
+     '3ecef21dc8fffb3f6c72a2186313498eca453d076a7907309f44114290ca2b7d'),
+)
+
+def plane_body(text, name, digest):
+    start = text.index('DEFINE_REX_FUNC('+name+') {')
+    body = text[start:text.index('\n}', start)+2]
+    if sha256(body.encode()).hexdigest() != digest:
+        raise ValueError(f'Plane test changed: {name}')
+    return body[body.index('{'):]
+
+def scene_transform(index, text):
+    if sha256(text.encode()).hexdigest() != scene_units[index]:
+        raise ValueError(f'Unreviewed source for scene unit {index}')
+    if index == 11:
+        return text  # DrawList.h is included by the existing Scene.h
+    name = {100: '821CB260', 129: '8221F478', 135: '82297258'}[index]
+    start = re.search(r'DEFINE_REX_FUNC\(\w+_'+name+r'\) \{', text).start()
+    end = text.index('\n}', start)
+    body = text[start:end]
+    body = re.sub(r'\b__(save|rest)gprlr_(26|28)\(ctx, base\);',
+                  lambda match: 'n8'+match[0], body)
+    if index == 100:
+        for i, (_, target, _) in enumerate(plane_targets):
+            call = target+'(ctx, base);'
+            if body.count(call) != 1:
+                raise ValueError(target)
+            body = body.replace(call, 'if (fable2::functrace::enabled()) '+call+
+                                '\n\telse fable::scene::testPlanes<'+
+                                ('true' if i else 'false')+'>(ctx, base);')
+    for dst, src in {100: [(12, 13)], 135: [(6, 8), (5, 7)]}.get(index, []):
+        begin = body.index(f'\t// vupkd3d128 v{dst},v{src},20')
+        stop = body.index('\n\t// ', begin+2)
+        body = body[:begin]+f'\tfable::scene::unpackBounds(ctx.v{dst}, ctx.v{src});'+body[stop:]
+    first, rest = (text[:start]+body+text[end:]).split('\n', 1)
+    trace = '#include "core/fable2_func_trace.h"\n' if index in (100,135) else ''
+    return first+'\n'+trace+declarations(False)+'#include "Visibility.h"\n'+rest

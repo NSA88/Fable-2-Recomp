@@ -22,12 +22,17 @@ inline bool emit(PPCContext& ctx, uint8_t* base) {
   if (!bits || (input & (constants ? 15 : 3))) return false;
   uint32_t cursor = REX_LOAD_U32(device + 48);
   const uint32_t limit = REX_LOAD_U32(device + 52);
-  // Upper bound covers the maximum padding per run and the fetch trailer.
-  const unsigned runs = std::popcount(bits & ~(bits >> 1));
-  const uint32_t reserve = std::popcount(bits) * width * 4 + overhead * runs + (fetch ? 16 : 0);
-  if ((cursor & 3) || cursor >= limit || limit - cursor <= reserve ||
-      !fable_n8::Flat(cursor, reserve + 1) || !fable_n8::Flat(input, 64 * width * 4))
+  // At most 32 separate runs. In the interior of a command buffer, a
+  // conservative bound avoids both population counts. Near the end of a
+  // buffer or memory view use the exact same reservation as the old writer.
+  constexpr uint32_t maximum = 64 * width * 4 + 32 * overhead + (fetch ? 16 : 0);
+  if ((cursor & 3) || cursor >= limit || !fable_n8::Flat(input, 64 * width * 4))
     return false;
+  if (limit - cursor <= maximum || !fable_n8::Flat(cursor, maximum + 1)) {
+    const unsigned runs = std::popcount(bits & ~(bits >> 1));
+    const uint32_t reserve = std::popcount(bits) * width * 4 + overhead * runs + (fetch ? 16 : 0);
+    if (limit - cursor <= reserve || !fable_n8::Flat(cursor, reserve + 1)) return false;
+  }
 
   // The range check above covers every run. Keep packet-local indices in
   // host registers and publish only the final chunk to the PPC context.
@@ -40,7 +45,8 @@ inline bool emit(PPCContext& ctx, uint8_t* base) {
     const unsigned index = std::countl_zero(bits);
     const unsigned count = std::countl_one(bits << index);
     end_index = index + count;
-    bits ^= (~uint64_t{0} << (64 - count)) >> index;
+    // Clear the prefix with a single variable shift, including end_index=64.
+    bits &= (UINT64_MAX >> 1) >> (end_index - 1);
     const unsigned words = width * count;
     const uint32_t source = input + index * width * 4;
     const uint32_t header = ((words - 1) << 16) | (reg + index * width);
