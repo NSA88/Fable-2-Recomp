@@ -362,6 +362,8 @@ def apply_native_passes(files):
     applied_total += m1_collision.apply(GENERATED_DIR)
     import m2_light
     applied_total += m2_light.apply(GENERATED_DIR)
+    import n8_halo
+    applied_total += n8_halo.apply(GENERATED_DIR)
     return applied_total
 
 

@@ -1,3 +1,6 @@
+#include <array>
+#include <limits>
+#include "../../src/core/hotfunc/render/LocalFireHalo.h"
 #include "catch_amalgamated.hpp"
 #include "../../src/core/hotfunc/render/LightModulation.h"
 
@@ -38,4 +41,73 @@ TEST_CASE("Independent light targets use monotonic time and meet continuously") 
   CHECK(light::RealtimeSample(1, -0.25, 0, 1, 1) == -0.25);
   CHECK(light::RealtimeSample(1, 0.125, 0.5, 0, 0) == 0.125);
   CHECK(std::abs(light::RealtimeSample(1, 0.5, 0.1, 1, 1)) <= std::sqrt(0.1 / 1.9));
+}
+
+TEST_CASE("Only the animated warm halo scales, independently for each view") {
+  using fable2::lighting::LocalFireHalo;
+  constexpr uint32_t light = 16, view = 512;
+  std::array<float, 160> words{};
+  auto set = [&](uint32_t addr, float v) { words.at(addr / 4) = v; };
+  auto read = [&](uint32_t addr) { return std::bit_cast<uint32_t>(words.at(addr / 4)); };
+  auto draw = [&] { return LocalFireHalo(light, view, read); };
+  set(light + 208, 1.45f);
+  set(light + 212, 1.45f * 147 / 255);
+  set(light + 216, 1.45f * 35 / 255);
+  set(light + 224, 0.23f);
+  set(light + 228, 0.21f);
+  set(light + 232, 0.21f);
+  set(light + 288, 130.0f);
+  set(light + 292, -44.0f);
+  set(light + 296, 3.0f);
+  set(view + 80, 124.0f);
+  set(view + 84, -52.0f);
+  set(view + 88, 3.0f);
+
+  SECTION("Near and far endpoints, smooth midpoint and unchanged light data") {
+    const auto before = words;
+    CHECK(draw().size == 0.72f);
+    CHECK(draw().brightness == 0.60f);
+    CHECK(words == before);
+    set(view + 80, 130.0f);
+    set(view + 84, -44.0f);
+    set(view + 88, 29.0f);
+    CHECK(std::abs(draw().brightness - 0.30f) < 1e-6f);
+    float previous = 0.6f;
+    for (int i = 0; i <= 500; ++i) {
+      set(view + 88, 3.0f + i * 0.1f);
+      const auto now = draw();
+      REQUIRE(now.brightness <= previous);
+      REQUIRE(now.brightness >= 0.0f);
+      if (i >= 420) REQUIRE(now.brightness == 0.0f);
+      previous = now.brightness;
+    }
+  }
+  SECTION("A warm tavern light also works without reach modulation") {
+    set(light + 212, 83 / 255.0f);
+    set(light + 216, 27 / 255.0f);
+    set(light + 228, 0.0f);
+    CHECK(draw().size == 0.72f);
+    set(light + 224, 0.0f);
+    CHECK(draw().size == 1.0f);
+    CHECK(draw().brightness == 1.0f);
+  }
+  SECTION("Neutral, blue, static and invalid inputs stay on the original path") {
+    auto unchanged = [&] {
+      CHECK(draw().size == 1.0f);
+      CHECK(draw().brightness == 1.0f);
+    };
+    set(light + 216, 1.45f);
+    unchanged();
+    set(light + 212, 1.45f);
+    unchanged();
+    set(light + 212, 0.5f);
+    set(light + 216, 0.0f);
+    set(light + 232, 0.0f);
+    unchanged();
+    set(light + 232, 0.1f);
+    set(view + 80, std::numeric_limits<float>::quiet_NaN());
+    unchanged();
+    CHECK(LocalFireHalo(light, 0, read).size == 1.0f);
+    CHECK(LocalFireHalo(0xffffffffu, view, read).brightness == 1.0f);
+  }
 }
