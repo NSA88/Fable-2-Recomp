@@ -6,6 +6,7 @@
 
 #include "catch_amalgamated.hpp"
 #include "photo_mode_dof.h"
+#include "../../src/input/photo_mode_state.h"
 
 namespace {
 using namespace fable2::photomode;
@@ -106,3 +107,9 @@ TEST_CASE("External updates are preserved separately for each camera", "[photo][
 }
 
 }  // namespace
+
+TEST_CASE("A fresh photo session defers movement speed to the configured value", "[photo]") {
+  fable2::photomode::Settings settings{};
+  CHECK(settings.move_speed == 0.0f);
+  CHECK(settings.look_speed == 1.0f);
+}
