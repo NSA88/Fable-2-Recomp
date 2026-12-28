@@ -25,24 +25,16 @@ Baseline at c2a9d12: **494 passed, 15 xfailed** on macOS, and **493 passed, 1 sk
 - **Loading tools.** `tools/` isn't a package, so each test file loads its tool with `importlib.util.spec_from_file_location(...)`.
 - **The script entry line.** Almost every tool has one line no test reaches: `main()` under `if __name__ == "__main__":`. It is left out of the gap lists below.
 
-## Known bugs (15 xfail tests)
+## Tool regressions
 
-| Tool | Bug |
-|---|---|
-| `tools/repro/add_version_resource.py` | **`Translation` halves are swapped.** It writes `B0 04 09 04`, which doesn't match its own `040904B0` string table, so a reader using `Translation` looks for a table that doesn't exist |
-| | **Resource type entries are unsorted.** Version (16) is appended after manifest (24); PE requires ascending IDs |
-| `tools/repro/normalize_pe.py` (2 bugs, 3 tests) | **The PDB path is written as UTF-16 into a UTF-8 field.** Read as UTF-8 it says `f`. Clearing up to a UTF-16 double NUL also zeroes the bytes after the path |
-| | **Short paths get cut further on every run** (`fable_2.` → `fable_2` → `fable_`), so the output isn't stable, which defeats the tool's purpose |
-| `tools/apply_recomp_patches.py` | An anchor that appears twice in one file only has its first copy replaced, and the run still reports success |
-| `tools/fable2_control.py` | A reply that isn't JSON ends in a `JSONDecodeError` traceback, although the tool promises JSON output |
-| `tools/generate_game_versions.py` | A `defaultProfile` that names no profile raises a bare `StopIteration` instead of a `ValueError` |
-| `tools/make_hotfunc_overrides.py` | **A UTF-8 BOM hides the `// Hand-tuned override` marker**, so the generator would overwrite hand work. The most serious one: Windows editors add BOMs easily |
-| | A mistyped function name does nothing and still reports success |
-| | `FUNCTIONS` doesn't match the real files: `LookStickProcess` lives in `unsorted/`, `RightStickLookProcess` has no file. A full run would create duplicates |
-| | The hand-tuned `ui_rendering` entries are stale (harmless, since hand-tuned entries are skipped) |
-| `tools/check_manifest_collisions.py` | The default DLL search folders and names are stale. `build.cmd` installs to `out/tooling/runtime-sdk*/win-amd64/bin` |
-| `tools/prepare_runtime_sdk.py` | **An empty repo passes the HEAD check.** `git rev-parse HEAD` fails but prints `HEAD`, and only the output is checked. Fix: check the return code of `git rev-parse --verify HEAD` |
-| | **An unfetched submodule passes as a checkout**, because git answers for the parent repo. Fix: compare `git rev-parse --show-toplevel` with the source folder. Both cases end in a misleading "libmspack is missing" |
+The following checks ran as strict expected failures at c2a9d12. They now run with the rest of the suite. Follow each link for the failure mode, implementation and test command.
+
+| Area | Former expected failures | Regression coverage |
+|---|---:|---|
+| [Generated overrides](../../fix/generated_overrides/technical.md) | 5 | Hand edits, override locations, unknown names and ambiguous anchors |
+| [Windows release metadata](../../fix/pe_release_metadata/technical.md) | 5 | Numeric resource order, translation, UTF-8 paths, record bounds and repeat runs |
+| [Build inputs](../../fix/build_input_validation/technical.md) | 4 | Default profile, installed DLLs and invalid SDK checkouts |
+| [Control replies](../../fix/remote_control_replies/technical.md) | 1 | Malformed server responses |
 
 ## Coverage gaps worth knowing
 
@@ -50,8 +42,7 @@ Baseline at c2a9d12: **494 passed, 15 xfailed** on macOS, and **493 passed, 1 sk
 - **clean_pe:** the "pefile is required" exit; trimming giving up on unresolvable export tables; the version step with DLLs not named `rex*`; a normalize step that raises.
 - **normalize_pe:** the PE32 (32-bit) header branch; non-CodeView debug entries; CodeView data too small or without `RSDS`; the non-quiet output.
 - **make_hotfunc_overrides:** CRLF handling in `extract_body`; `transform_hoist`, which only works on the real `ProcessGameFrame_82276C30` and would need a large copy of generated code to test.
-- **manifest_collisions:** DLLs in default locations (unreachable because of the known bug).
-- **prepare_runtime_sdk:** the "has no commits" failure (unreachable because of known bug 1); running `prepare_renderer_mspack.py` after a real submodule update (needs network).
+- **prepare_runtime_sdk:** running `prepare_renderer_mspack.py` after a real submodule update (needs network).
 - **fable2_control:** the real socket in `conn()`; every test replaces it.
 - **config_template:** value ranges (e.g. a negative scale), and whether the launcher reads every staged key.
 - **Launcher:** no WPF code (windows, code-behind) is tested, only the linked logic classes.
