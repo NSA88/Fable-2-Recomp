@@ -1,0 +1,89 @@
+"""M3-Next transformations. Refuse drift in generated inputs before editing copies."""
+from hashlib import sha256
+import re
+units = {
+    34: '2bf2514f2e1cfc16df5764cb773535176fade14e39dea0c25060ba6dfff0aa98',
+    157: '003c3625716adecc68bc785e1383dcc573b5be573eda8d2bb08e79e4856f9098',
+    170: 'd2980ff808795f98970f3037b07adb0bdb2174fcac76ba42854bd71a4e697cf3',
+    222: 'a00c1588fb342e8c373bac17091014eefb7662d5a87a47a8b0062e2a45ae2239',
+}
+helpers = {f'__{op}gprlr_{i}': (i, op == 'rest')
+           for op in ('save', 'rest') for i in range(14,32)}
+
+def declarations(external):
+    lines=['#include <rex/ppc/gpr_lr.h>', '#pragma push_macro("REX_FUNC_PROLOGUE")',
+           '#include "core/fable2_func_trace.h"', '#pragma pop_macro("REX_FUNC_PROLOGUE")']
+    for name,(first,restore) in helpers.items():
+        spec = 'extern "C" void '+name if external else 'static __forceinline void n8'+name
+        lines += ['extern "C" void __imp__'+name+'(PPCContext&, uint8_t*);',
+                  spec+'(PPCContext& __restrict ctx, uint8_t* base) {',
+                  # Preserve trace names and avoid double-counting fallback entries.
+                  '    if (fable2::functrace::enabled())',
+                  f'        return __imp__{name}(ctx, base);',
+                  f'    if (!rex::ppc::try_gpr_lr<{first}, {str(restore).lower()}>(ctx, base))',
+                  f'        __imp__{name}(ctx, base);', '}']
+    return '\n'.join(lines)+'\n'
+
+def transform(index, text):
+    if sha256(text.encode()).hexdigest()!=units[index]:
+        raise ValueError(f'Unreviewed source for unit {index}')
+    if index==34:
+        text=sweep(text)
+    # Restrict expansion to the small, common prologues. Keep existing
+    # specialized crowd helpers and all other ABI variants intact.
+    text,n=re.subn(r'\b__(save|rest)gprlr_(2[6-9]|3[01])\(ctx, base\);',
+                   lambda m:'n8'+m[0],text)
+    first,rest=text.split('\n',1)
+    # Unit 34 previously inherited the tracing prologue from cmake_pch.hxx.
+    # The other three units keep the packet build's original prologue.
+    trace = '#include "core/fable2_func_trace.h"\n' if index==34 else ''
+    return first+'\n'+trace+declarations(False)+rest,n
+
+# Entrances inside loops are local backedges only. Retain the scalar
+# sections for unusual memory views, unaligned stack frames and split spans.
+regions = [
+    ('pack', '// stvx128 v0,r0,r11', '// bgt cr6,0x82dfc7b0'),
+    ('clear', 'loc_82DFC7E4:', 'loc_82DFC7FC:'),
+    ('forward', 'loc_82DFC854:', 'loc_82DFC8BC:'),
+    ('reverse', 'loc_82DFC90C:', 'loc_82DFC974:'),
+    ('expand', 'loc_82DFD168:', 'loc_82DFD1AC:'),
+]
+def original(text):
+    return text[text.index('DEFINE_REX_FUNC(sub_82DFC6A8)'):].split('DEFINE_REX_FUNC(',2)[1]
+def fragments(text):
+    body = original(text)
+    for name,begin,end in regions:
+        i=body.index(begin)
+        j=body.index(end,i)
+        old=body[i:j].rstrip()
+        if name=='pack':
+            new='''if (!(ctx.r11.u32 & 15u)) {
+        fable::sweep::pack(ctx, base);
+        cr6.compare<uint32_t>(ctx.r11.u32, ctx.r6.u32, xer);
+    } else {
+    '''+old+'''
+    }'''
+        elif name=='clear':
+            new='''if (fable::sweep::clear(ctx, base)) {
+        cr6.compare<int32_t>(ctx.r11.s32, 0, xer);
+    } else {
+    '''+old+'''
+    }'''
+        elif name=='expand':
+            new='''if (fable::sweep::expand(ctx, base)) {
+        cr6.compare<uint32_t>(ctx.r11.u32, ctx.r8.u32, xer);
+    } else {
+    '''+old+'''
+    }'''
+        else:
+            backward='true' if name=='reverse' else 'false'
+            new=f'fable::sweep::endpoints<{backward}>(ctx, base, cr6, xer);'
+        yield name,old,new,end
+
+def sweep(text):
+    prefix,body=text.split('DEFINE_REX_FUNC(sub_82DFC6A8)')
+    for _,old,new,_ in fragments(text):
+        if body.count(old)!=1:
+            raise ValueError('Ambiguous sweep region')
+        body=body.replace(old,new)
+    return prefix+'#include "SweepQuery.h"\nDEFINE_REX_FUNC(sub_82DFC6A8)'+body

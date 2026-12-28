@@ -33,27 +33,40 @@ inline bool emit(PPCContext& ctx, uint8_t* base) {
   // host registers and publish only the final chunk to the PPC context.
   fable_n8::ConstantTail last_constants;
   fable_n8::FetchTail last_fetch;
-  unsigned index = 0;
+  unsigned end_index;
   do {
-    const unsigned skip = std::countl_zero(bits);
-    bits <<= skip;
-    index += skip;
-    const unsigned count = std::countl_one(bits);
+    // Keep an absolute register index. Only the leading run is consumed.
+    // 1..64 set bits means neither of these shifts can be by 64.
+    const unsigned index = std::countl_zero(bits);
+    const unsigned count = std::countl_one(bits << index);
+    end_index = index + count;
+    bits ^= (~uint64_t{0} << (64 - count)) >> index;
     const unsigned words = width * count;
     const uint32_t source = input + index * width * 4;
-    const uint32_t start = reg + index * width;
+    const uint32_t header = ((words - 1) << 16) | (reg + index * width);
     if constexpr (constants) {
-      // The first vector starts at cursor+8, after the packet header.
-      while ((cursor + 8) & 15) {
-        cursor += 4;
-        REX_STORE_U32(cursor, 0x80000000u);
+      // The first group can have any dword alignment. Every subsequent
+      // group begins on a vector boundary, with three NOPs and a header.
+      const uint32_t pad = (8u - cursor) & 15u;
+      if (pad == 12) {
+        const auto prefix = _mm_setr_epi32(128, 128, 128, __builtin_bswap32(header));
+        _mm_store_si128(reinterpret_cast<__m128i*>(REX_RAW_ADDR(cursor + 4)), prefix);
+      } else {
+        if (pad >= 4) REX_STORE_U32(cursor + 4, 0x80000000u);
+        if (pad == 8) REX_STORE_U32(cursor + 8, 0x80000000u);
+        REX_STORE_U32(cursor + pad + 4, header);
       }
-    } else if constexpr (fetch) {
-      REX_STORE_U32(cursor + 4, 0x80000000u);
-      cursor += cursor & 7;
+      cursor += pad + 4;
+    } else {
+      if constexpr (fetch) {
+        if (cursor & 4) {
+          REX_STORE_U32(cursor + 4, 0x80000000u);
+          cursor += 4;
+        }
+      }
+      cursor += 4;
+      REX_STORE_U32(cursor, header);
     }
-    cursor += 4;
-    REX_STORE_U32(cursor, ((words - 1) << 16) | start);
     if constexpr (constants) {
       last_constants = fable_n8::CopyConstants(REX_RAW_ADDR(source), REX_RAW_ADDR(cursor + 4), count);
     } else if constexpr (fetch) {
@@ -66,8 +79,6 @@ inline bool emit(PPCContext& ctx, uint8_t* base) {
       }
     }
     cursor += 4 * words;
-    index += count;
-    fable_n8::ShiftMask(bits, count);
   } while (bits);
 
   if constexpr (constants) last_constants.publish(ctx);
@@ -79,7 +90,7 @@ inline bool emit(PPCContext& ctx, uint8_t* base) {
     REX_STORE_U64(cursor + 4, trailer);
     REX_STORE_U64(cursor + 12, trailer);
   } else {
-    ctx.r5.u64 = reg + index * width;
+    ctx.r5.u64 = reg + end_index * width;
     REX_STORE_U32(device + 48, cursor);
   }
   return true;
