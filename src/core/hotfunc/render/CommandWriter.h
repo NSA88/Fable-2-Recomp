@@ -29,10 +29,10 @@ inline bool emit(PPCContext& ctx, uint8_t* base) {
       !fable_n8::Flat(cursor, reserve + 1) || !fable_n8::Flat(input, 64 * width * 4))
     return false;
 
-  // N8's AVX2 helpers also set the guest's final vector registers. Borrow
-  // their local cursors while keeping the caller's nonvolatile GPRs intact.
-  const auto saved26 = ctx.r26.u64, saved28 = ctx.r28.u64;
-  const auto saved30 = ctx.r30.u64, saved31 = ctx.r31.u64;
+  // The range check above covers every run. Keep packet-local indices in
+  // host registers and publish only the final chunk to the PPC context.
+  fable_n8::ConstantTail last_constants;
+  fable_n8::FetchTail last_fetch;
   unsigned index = 0;
   do {
     const unsigned skip = std::countl_zero(bits);
@@ -55,17 +55,9 @@ inline bool emit(PPCContext& ctx, uint8_t* base) {
     cursor += 4;
     REX_STORE_U32(cursor, ((words - 1) << 16) | start);
     if constexpr (constants) {
-      ctx.r28.u64 = count;
-      ctx.r30.u64 = bits;
-      ctx.r31.u64 = source - 4;
-      ctx.r4.u64 = cursor;
-      fable_n8::EmitConstants(ctx, base);
+      last_constants = fable_n8::CopyConstants(REX_RAW_ADDR(source), REX_RAW_ADDR(cursor + 4), count);
     } else if constexpr (fetch) {
-      ctx.r26.u64 = count;
-      ctx.r30.u64 = source - 4;
-      ctx.r31.u64 = bits;
-      ctx.r4.u64 = cursor;
-      fable_n8::EmitFetch(ctx, base);
+      last_fetch = fable_n8::CopyFetch(REX_RAW_ADDR(source), REX_RAW_ADDR(cursor + 4), count);
     } else {
       // Preserve load/store order, including guest pages monitored by the SDK.
       for (unsigned i = 0; i < words; ++i) {
@@ -78,10 +70,8 @@ inline bool emit(PPCContext& ctx, uint8_t* base) {
     fable_n8::ShiftMask(bits, count);
   } while (bits);
 
-  ctx.r26.u64 = saved26;
-  ctx.r28.u64 = saved28;
-  ctx.r30.u64 = saved30;
-  ctx.r31.u64 = saved31;
+  if constexpr (constants) last_constants.publish(ctx);
+  if constexpr (fetch) last_fetch.publish(ctx);
   ctx.r4.u64 = cursor;
   if constexpr (fetch) {
     constexpr uint64_t trailer = uint64_t{37} << 44;

@@ -12,31 +12,74 @@ inline void ShiftMask(uint64_t& bits, unsigned count) {
 }
 inline bool Flat(uint32_t address, uint32_t bytes) {
   const uint32_t end = address + bytes - 1;
-  return end >= address && ((address ^ end) & 0xe0000000u) == 0;
+  if (!bytes || end < address) return false;
+  // A raw host span must not straddle MMIO, separate XEX views or the
+  // final unmapped 4 KiB of the skewed physical view.
+  if (address < 0x80000000u) return end < 0x7f000000u;
+  if (address < 0xa0000000u) return ((address ^ end) >> 28) == 0;
+  return end < 0xfffff000u && ((address ^ end) >> 29) == 0;
 }
+// Copy in guest order. Source and destination may alias through different
+// guest views, so load the complete current block before publishing it.
+// The caller only materializes the last block's volatile register values.
+struct ConstantTail {
+  __m256i ab, cd;
+  void publish(PPCContext& ctx) const {
+    const auto swap = _mm_loadu_si128(reinterpret_cast<const __m128i*>(VectorMaskL));
+    auto put = [swap](uint8_t* v, __m128i word) {
+      _mm_storeu_si128(reinterpret_cast<__m128i*>(v), _mm_shuffle_epi8(word, swap));
+    };
+    put(ctx.v0.u8, _mm256_castsi256_si128(ab));
+    put(ctx.v13.u8, _mm256_extracti128_si256(ab, 1));
+    put(ctx.v12.u8, _mm256_castsi256_si128(cd));
+    put(ctx.v11.u8, _mm256_extracti128_si256(cd, 1));
+  }
+};
+inline ConstantTail CopyConstants(const uint8_t* src, uint8_t* dst, unsigned count) {
+  ConstantTail tail;
+  do {
+    tail.ab = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src));
+    tail.cd = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + 32));
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst), tail.ab);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + 32), tail.cd);
+    src += 64;
+    dst += 64;
+  } while (--count);
+  return tail;
+}
+
+struct FetchTail {
+  __m128i ab;
+  uint64_t c;
+  void publish(PPCContext& ctx) const {
+    ctx.r10.u64 = __builtin_bswap64(uint64_t(_mm_cvtsi128_si64(ab)));
+    ctx.r9.u64 = __builtin_bswap64(uint64_t(_mm_extract_epi64(ab, 1)));
+    ctx.r8.u64 = __builtin_bswap64(c);
+  }
+};
+inline FetchTail CopyFetch(const uint8_t* src, uint8_t* dst, unsigned count) {
+  FetchTail tail;
+  do {
+    tail.ab = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src));
+    std::memcpy(&tail.c, src + 16, 8);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), tail.ab);
+    std::memcpy(dst + 16, &tail.c, 8);
+    src += 24;
+    dst += 24;
+  } while (--count);
+  return tail;
+}
+
 inline void EmitConstants(PPCContext& ctx, uint8_t* base) {
   const unsigned count = ctx.r28.u32;
+  if (!count) return;
   uint32_t src = (ctx.r31.u32 + 4u) & ~15u;
   uint32_t dst = (ctx.r4.u32 + 4u) & ~15u;
   const uint32_t bytes = count * 64u;
-  __m128i a, b, c, d;
   if (Flat(src,bytes) && Flat(dst,bytes)) {
-    uint8_t* in = REX_RAW_ADDR(src);
-    uint8_t* out = REX_RAW_ADDR(dst);
-    __m256i ab, cd;
-    // With no intervening guest call, only the final four vector registers
-    // survive. Keep intermediate blocks in guest byte order.
-    for (uint32_t i = 0; i < bytes; i += 64) {
-      ab = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(in + i));
-      cd = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(in + i + 32));
-      _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + i), ab);
-      _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + i + 32), cd);
-    }
-    a = _mm256_castsi256_si128(ab);
-    b = _mm256_extracti128_si256(ab,1);
-    c = _mm256_castsi256_si128(cd);
-    d = _mm256_extracti128_si256(cd,1);
+    CopyConstants(REX_RAW_ADDR(src), REX_RAW_ADDR(dst), count).publish(ctx);
   } else {
+    __m128i a, b, c, d;
     for (unsigned i = 0; i < count; ++i, src += 64, dst += 64) {
       a = _mm_load_si128(reinterpret_cast<const __m128i*>(REX_RAW_ADDR(src)));
       b = _mm_load_si128(reinterpret_cast<const __m128i*>(REX_RAW_ADDR(src + 16u)));
@@ -47,12 +90,8 @@ inline void EmitConstants(PPCContext& ctx, uint8_t* base) {
       _mm_store_si128(reinterpret_cast<__m128i*>(REX_RAW_ADDR(dst+32u)),c);
       _mm_store_si128(reinterpret_cast<__m128i*>(REX_RAW_ADDR(dst+48u)),d);
     }
+    ConstantTail{_mm256_set_m128i(b, a), _mm256_set_m128i(d, c)}.publish(ctx);
   }
-  const auto swap = _mm_loadu_si128(reinterpret_cast<const __m128i*>(VectorMaskL));
-  _mm_storeu_si128(reinterpret_cast<__m128i*>(ctx.v0.u8),_mm_shuffle_epi8(a,swap));
-  _mm_storeu_si128(reinterpret_cast<__m128i*>(ctx.v13.u8),_mm_shuffle_epi8(b,swap));
-  _mm_storeu_si128(reinterpret_cast<__m128i*>(ctx.v12.u8),_mm_shuffle_epi8(c,swap));
-  _mm_storeu_si128(reinterpret_cast<__m128i*>(ctx.v11.u8),_mm_shuffle_epi8(d,swap));
   ctx.r4.u64 += bytes;
   ctx.r31.u64 += bytes;
   ShiftMask(ctx.r30.u64,count);
@@ -60,23 +99,12 @@ inline void EmitConstants(PPCContext& ctx, uint8_t* base) {
 }
 inline void EmitFetch(PPCContext& ctx, uint8_t* base) {
   const unsigned count = ctx.r26.u32;
+  if (!count) return;
   const uint32_t bytes = count*24u;
   uint32_t src = ctx.r30.u32+4u;
   uint32_t dst = ctx.r4.u32+4u;
   if (Flat(src,bytes) && Flat(dst,bytes)) {
-    uint8_t* in=REX_RAW_ADDR(src);
-    uint8_t* out=REX_RAW_ADDR(dst);
-    __m128i ab;
-    uint64_t c;
-    for(uint32_t i=0;i<bytes;i+=24) {
-      ab=_mm_loadu_si128(reinterpret_cast<const __m128i*>(in+i));
-      std::memcpy(&c,in+i+16,8);
-      _mm_storeu_si128(reinterpret_cast<__m128i*>(out+i),ab);
-      std::memcpy(out+i+16,&c,8);
-    }
-    ctx.r10.u64 = __builtin_bswap64(uint64_t(_mm_cvtsi128_si64(ab)));
-    ctx.r9.u64 = __builtin_bswap64(uint64_t(_mm_extract_epi64(ab,1)));
-    ctx.r8.u64 = __builtin_bswap64(c);
+    CopyFetch(REX_RAW_ADDR(src), REX_RAW_ADDR(dst), count).publish(ctx);
   } else {
     for(unsigned i=0;i<count;++i,src+=24,dst+=24) {
       ctx.r10.u64=REX_LOAD_U64(src);
