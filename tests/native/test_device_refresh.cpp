@@ -183,10 +183,28 @@ TEST_CASE("input refresh carries ordinals and keeps the order stable") {
     RefreshResult first;
     Refresh(current, {Pad(10), Synthetic(100)}, &first, &fresh, &order);
     CHECK_FALSE(first.needs_rebuild);
-    CHECK(fresh.size() == 2);
+    CHECK(fresh.empty());
+    CHECK(order.empty());
+
+    // A real membership change needs both scratch buffers. Subsequent
+    // stable refreshes must preserve their contents and storage.
+    RefreshResult added;
+    current = Refresh(current, {Pad(10), Pad(11), Synthetic(100)}, &added, &fresh, &order);
+    REQUIRE(added.needs_rebuild);
+    REQUIRE(fresh.size() == 3);
+    REQUIRE(order.size() == 3);
+    const auto* old_fresh = fresh.data();
+    const auto* old_order = order.data();
+    auto expected_fresh = fresh;
+    auto expected_order = order;
     RefreshResult second;
-    Refresh(current, {Pad(10), Synthetic(100)}, &second, &fresh, &order);
+    const auto devices = Refresh(current, {Pad(10, "new name"), Pad(11), Synthetic(100)},
+                                 &second, &fresh, &order);
     CHECK_FALSE(second.needs_rebuild);
-    CHECK(fresh.size() == 2);
+    CHECK(devices[0].name == "new name");
+    CHECK(fresh.data() == old_fresh);
+    CHECK(order.data() == old_order);
+    CHECK(fresh == expected_fresh);
+    CHECK(order == expected_order);
   }
 }

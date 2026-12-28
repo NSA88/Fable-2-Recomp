@@ -36,8 +36,28 @@ def read(generated, name):
 
 def run_patches(*patches):
     """Run the tool with only these patches, and return its exit code."""
-    with patch.object(recomp_patches, "PATCHES", list(patches)):
+    # The synthetic translation units only exercise the anchored edits.
+    # The native transforms consume the full generated game.
+    with patch.object(recomp_patches, "PATCHES", list(patches)), \
+         patch.object(recomp_patches, "apply_native_passes", return_value=0):
         return recomp_patches.main()
+
+
+def describe_n8_native_passes():
+    def test_should_reject_incomplete_codegen_before_editing_anchors(generated):
+        write(generated, SOURCE_FILE, ANCHOR)
+        with patch.object(recomp_patches, "PATCHES", [SAMPLE_PATCH]):
+            with pytest.raises(RuntimeError, match="Missing animation helper: Pose_BlendBone"):
+                recomp_patches.main()
+        assert read(generated, SOURCE_FILE) == ANCHOR
+
+    def test_should_apply_anchors_after_the_native_passes(generated):
+        write(generated, SOURCE_FILE, ANCHOR)
+        with patch.object(recomp_patches, "PATCHES", [SAMPLE_PATCH]), \
+             patch.object(recomp_patches, "apply_native_passes", return_value=2) as native:
+            assert recomp_patches.main() == 0
+            native.assert_called_once_with([SOURCE_FILE])
+        assert read(generated, SOURCE_FILE) == REPLACEMENT
 
 
 def describe_main():

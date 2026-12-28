@@ -320,18 +320,8 @@ def apply_n4_curve(files):
     return 1
 
 
-def main() -> int:
-    if os.environ.get("FABLE2_RECOMP_PATCHES") == "0":
-        print("[recomp-patches] FABLE2_RECOMP_PATCHES=0 - skipping")
-        return 0
-
-    files = sorted(
-        f for f in os.listdir(GENERATED_DIR) if f.startswith("fable_2_recomp.") and f.endswith(".cpp")
-    )
-    if not files:
-        print(f"[recomp-patches] ERROR: no fable_2_recomp.*.cpp in {GENERATED_DIR}", file=sys.stderr)
-        return 1
-
+def apply_native_passes(files):
+    """Validate the full N8 codegen output before editing its native paths."""
     verify_blend_helpers(files)
     applied_total = sum(apply_native_loop(files, *row) for row in NATIVE_LOOPS)
     applied_total += apply_n1(files)
@@ -372,6 +362,22 @@ def main() -> int:
     applied_total += m1_collision.apply(GENERATED_DIR)
     import m2_light
     applied_total += m2_light.apply(GENERATED_DIR)
+    return applied_total
+
+
+def main() -> int:
+    if os.environ.get("FABLE2_RECOMP_PATCHES") == "0":
+        print("[recomp-patches] FABLE2_RECOMP_PATCHES=0 - skipping")
+        return 0
+
+    files = sorted(
+        f for f in os.listdir(GENERATED_DIR) if f.startswith("fable_2_recomp.") and f.endswith(".cpp")
+    )
+    if not files:
+        print(f"[recomp-patches] ERROR: no fable_2_recomp.*.cpp in {GENERATED_DIR}", file=sys.stderr)
+        return 1
+
+    applied_total = apply_native_passes(files)
     for name, anchor, replacement in PATCHES:
         marker = MARKER + name + "]"  # MARKER ends with a space
         found = False
