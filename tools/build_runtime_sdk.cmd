@@ -40,15 +40,25 @@ rem or if the cache predates the dual-backend (D3D12+Vulkan) build below, so an
 rem old tree picks up REXGLUE_USE_VULKAN=ON instead of staying D3D12-only.
 rem -g: always emit ReXGlue PDBs (Release + -g keeps production codegen but
 rem produces full-symbol PDBs the fable_2 build stages next to the exe).
+rem Keep the portable release as the default. Match the M4 measurement
+rem target only when explicitly selected. Never reuse a stale architecture.
+set "M4_ARCH=-march=x86-64-v2 -ffp-contract=off"
+set "M4_TRACE="
+if "%FABLE2_M4_HASWELL%"=="1" (
+  set "M4_ARCH=-march=haswell -mtune=haswell -ffp-contract=off"
+  set "M4_TRACE= -DREX_LOCAL_FRAME_TRACE"
+)
 set "RECONFIGURE=0"
 findstr /c:"REXGLUE_REGISTER_PACKAGE:BOOL=OFF" "%BUILD%\CMakeCache.txt" >nul 2>nul
 if errorlevel 1 set "RECONFIGURE=1"
 findstr /c:"REXGLUE_USE_VULKAN:BOOL=ON" "%BUILD%\CMakeCache.txt" >nul 2>nul
 if errorlevel 1 set "RECONFIGURE=1"
+findstr /x /l /c:"CMAKE_CXX_FLAGS:STRING=%M4_ARCH% -g%M4_TRACE%" "%BUILD%\CMakeCache.txt" >nul 2>nul
+if errorlevel 1 set "RECONFIGURE=1"
 if "%RECONFIGURE%"=="1" (
   cmake -S "%SOURCE%" -B "%BUILD%" -G Ninja ^
     -DCMAKE_BUILD_TYPE=%~1 -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ ^
-    -DCMAKE_C_FLAGS="-march=x86-64-v2 -g" -DCMAKE_CXX_FLAGS="-march=x86-64-v2 -g" ^
+    -DCMAKE_C_FLAGS="%M4_ARCH% -g" -DCMAKE_CXX_FLAGS="%M4_ARCH% -g%M4_TRACE%" ^
     -DREXGLUE_USE_D3D12=ON -DREXGLUE_USE_VULKAN=ON ^
     -DREXGLUE_ENABLE_TRACY=OFF -DREXGLUE_ENABLE_FIDELITYFX=OFF ^
     -DREXGLUE_BUILD_TESTS=OFF -DREXGLUE_REGISTER_PACKAGE=OFF ^
