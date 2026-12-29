@@ -1,3 +1,8 @@
+> [!IMPORTANT]
+> **Looking for Fable II Recomp M4?** Open the [M4 guide and changelog](https://github.com/NSA88/Fable-2-Recomp/blob/experimental/m4-upstream/README.md) or go straight to the [Windows build instructions](https://github.com/NSA88/Fable-2-Recomp/blob/experimental/m4-upstream/README.md#build-m4-on-windows).
+>
+> M4 lives on [`experimental/m4-upstream`](https://github.com/NSA88/Fable-2-Recomp/tree/experimental/m4-upstream) and uses a [matching ReXGlue SDK](https://github.com/NSA88/rexglue-sdk/blob/experimental/m4-upstream/README.md). The guide covers CPU and graphics changes, lighting, audio, the NPC benchmark, measured results, limitations and contributor credits. The default branch and the upstream release links below describe the base project. Bring your own supported GOTY game files.
+
 # Fable 2 — ReXGlue Recompiled Project
 
 First and for most this project was made to test the capabilities of local and open source AI. This project was made using Qwen3.8 27b. After about an hour it got the game running. Then after a large amount of human trial and error I was able to get enough of the functions mapped to be able to complete the game. I currently do not consider this to be fully complete as I have yet to 100% the game. The sha256 of the iso that started this project is: "685a0d3bea9718812f17bcd155907a5359a548b6d3d8342dd2a6c944f45e35ff" and its the Fable 2 GOTY for USA and Europe.
