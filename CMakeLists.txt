@@ -539,8 +539,8 @@ if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Release")
         add_custom_command(TARGET fable_2 POST_BUILD
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FABLE2_TOOLING_RUNTIME_DIR}/rexruntime.dll" "$<TARGET_FILE_DIR:fable_2>/rexruntime.dll"
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FABLE2_TOOLING_RUNTIME_DIR}/rexgpu-xenos.dll" "$<TARGET_FILE_DIR:fable_2>/rexgpu-xenos.dll"
-          COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FABLE2_TOOLING_RUNTIME_DIR}/rexgpu-xenos.dll" "$<TARGET_FILE_DIR:fable_2>/rexgpu-xenos-vulkan.dll"
-          COMMENT "Staging ReXGlue runtime/plugin from ${FABLE2_TOOLING_RUNTIME_DIR}, also as rexgpu-xenos-vulkan.dll")
+          COMMENT "Staging ReXGlue runtime/plugin from ${FABLE2_TOOLING_RUNTIME_DIR}")
+        set(FABLE2_STAGED_DUAL_BACKEND TRUE)
     endif()
     # Always stage the ReXGlue runtime/plugin PDBs next to the exe (the
     # runtime is built Release + -g, so these carry full symbols) so the
@@ -630,3 +630,14 @@ endif()
 
 # Native zlib-ng for the game's inflate (src/core/hotfunc/zlib/NativeInflate.cpp).
 include(src/core/hotfunc/zlib/native_inflate.cmake)
+
+# Both entry points load the same dual-backend module. Create the alias last
+# so the Windows version resource and the PDB name also match the real DLL.
+if(WIN32 AND FABLE2_STAGED_DUAL_BACKEND)
+    add_custom_command(TARGET fable_2 POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE_DIR:fable_2>/rexgpu-xenos.dll"
+            "$<TARGET_FILE_DIR:fable_2>/rexgpu-xenos-vulkan.dll"
+        COMMENT "Staging the final dual-backend plugin under its Vulkan alias"
+        VERBATIM)
+endif()
