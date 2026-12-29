@@ -1,10 +1,10 @@
-﻿#pragma once
+#pragma once
 #include <bit>
 #include <cstdint>
 #include <cstring>
 #include <immintrin.h>
 
-// N8 packet copy helpers for generated command writers (Haswell AVX2). Each reads
+// N8 packet copy helpers for generated command writers (SSSE3 or AVX2). Each reads
 // its entire source before any output store, even for aliases in different views.
 namespace fable_n8 {
 inline void ShiftMask(uint64_t& bits, unsigned count) {
@@ -23,25 +23,47 @@ inline bool Flat(uint32_t address, uint32_t bytes) {
 // guest views, so load the complete current block before publishing it.
 // The caller only materializes the last block's volatile register values.
 struct ConstantTail {
+#if defined(__AVX2__)
   __m256i ab, cd;
+#else
+  __m128i a, b, c, d;
+#endif
   void publish(PPCContext& ctx) const {
     const auto swap = _mm_loadu_si128(reinterpret_cast<const __m128i*>(VectorMaskL));
     auto put = [swap](uint8_t* v, __m128i word) {
       _mm_storeu_si128(reinterpret_cast<__m128i*>(v), _mm_shuffle_epi8(word, swap));
     };
+#if defined(__AVX2__)
     put(ctx.v0.u8, _mm256_castsi256_si128(ab));
     put(ctx.v13.u8, _mm256_extracti128_si256(ab, 1));
     put(ctx.v12.u8, _mm256_castsi256_si128(cd));
     put(ctx.v11.u8, _mm256_extracti128_si256(cd, 1));
+#else
+    put(ctx.v0.u8, a);
+    put(ctx.v13.u8, b);
+    put(ctx.v12.u8, c);
+    put(ctx.v11.u8, d);
+#endif
   }
 };
 inline ConstantTail CopyConstants(const uint8_t* src, uint8_t* dst, unsigned count) {
   ConstantTail tail;
   do {
+#if defined(__AVX2__)
     tail.ab = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src));
     tail.cd = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + 32));
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst), tail.ab);
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + 32), tail.cd);
+#else
+    const auto* in = reinterpret_cast<const __m128i*>(src);
+    auto* out = reinterpret_cast<__m128i*>(dst);
+    tail = {_mm_loadu_si128(in), _mm_loadu_si128(in + 1),
+            _mm_loadu_si128(in + 2), _mm_loadu_si128(in + 3)};
+    _mm_storeu_si128(out, tail.a);
+    _mm_storeu_si128(out + 1, tail.b);
+    _mm_storeu_si128(out + 2, tail.c);
+    _mm_storeu_si128(out + 3, tail.d);
+#endif
     src += 64;
     dst += 64;
   } while (--count);
@@ -90,7 +112,11 @@ inline void EmitConstants(PPCContext& ctx, uint8_t* base) {
       _mm_store_si128(reinterpret_cast<__m128i*>(REX_RAW_ADDR(dst+32u)),c);
       _mm_store_si128(reinterpret_cast<__m128i*>(REX_RAW_ADDR(dst+48u)),d);
     }
+#if defined(__AVX2__)
     ConstantTail{_mm256_set_m128i(b, a), _mm256_set_m128i(d, c)}.publish(ctx);
+#else
+    ConstantTail{a, b, c, d}.publish(ctx);
+#endif
   }
   ctx.r4.u64 += bytes;
   ctx.r31.u64 += bytes;

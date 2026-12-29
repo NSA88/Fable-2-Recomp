@@ -81,12 +81,21 @@ inline bool expand(PPCContext& ctx, uint8_t* base) {
   const uint32_t bytes = (limit - start + 7u) & ~7u;
   if (!fable_n8::Flat(start, bytes) || start + bytes < start) return false;
   uint32_t offset = 0;
+#if defined(__AVX2__)
   const auto mask = _mm256_set1_epi8(0x0f);
   for (; bytes - offset > 32; offset += 32) {
     auto* p = reinterpret_cast<__m256i*>(REX_RAW_ADDR(start + offset));
     const auto lo = _mm256_and_si256(_mm256_loadu_si256(p), mask);
     _mm256_storeu_si256(p, _mm256_or_si256(lo, _mm256_slli_epi16(lo, 4)));
   }
+#else
+  const auto mask = _mm_set1_epi8(0x0f);
+  for (; bytes - offset > 16; offset += 16) {
+    auto* p = reinterpret_cast<__m128i*>(REX_RAW_ADDR(start + offset));
+    const auto lo = _mm_and_si128(_mm_loadu_si128(p), mask);
+    _mm_storeu_si128(p, _mm_or_si128(lo, _mm_slli_epi16(lo, 4)));
+  }
+#endif
   uint32_t a, b;
   do {
     a = REX_LOAD_U32(start + offset) & 0x0f0f0f0f;
