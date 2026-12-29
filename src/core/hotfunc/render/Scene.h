@@ -2,6 +2,7 @@
 
 #include <rex/thread/guest_signal.h>
 #include "DrawList.h"
+#include "PosePack.h"
 
 // Include after the generated PPC context and guest memory macros.
 namespace fable::scene {
@@ -82,15 +83,6 @@ inline bool sortDraws(PPCContext& ctx, uint8_t* base) {
 
 // Guest VMX pack mode 5 truncates; host IEEE half conversion rounds and
 // represents overflow differently. Keep signed zero and the guest sentinel.
-inline uint32_t packedHalf(uint32_t bits) {
-  uint32_t sign = (bits >> 16) & 0x8000, magnitude = bits & 0x7fffffff;
-  if (magnitude > 0x477fe000) return sign | 0x7fff;
-  if (magnitude >= 0x38800000) return sign | ((magnitude - 0x38000000) >> 13);
-  uint32_t exponent = magnitude >> 23;
-  if (exponent < 103) return sign;
-  return sign | ((0x400 | ((magnitude >> 13) & 1023)) >> (113 - exponent));
-}
-
 inline bool packPrefix(PPCContext& ctx, uint8_t* base) {
   // Leave the final iteration to VMX for live-out vector and FPSCR state.
   // Read the descriptor after each store, just like the original loop.
@@ -102,12 +94,13 @@ inline bool packPrefix(PPCContext& ctx, uint8_t* base) {
   while (ctx.r8.u32 + 1 < count) {
     uint32_t in = ctx.r9.u32 + ctx.r11.u32, out = ctx.r3.u32;
     if ((in | out) & 3) break;
-    uint32_t x = packedHalf(REX_LOAD_U32(in));
-    uint32_t y = packedHalf(REX_LOAD_U32(in + 4));
-    uint32_t z = packedHalf(REX_LOAD_U32(in + 8));
-    uint32_t w = packedHalf(REX_LOAD_U32(in + 12));
-    REX_STORE_U32(out, (x << 16) | y);
-    REX_STORE_U32(out + 4, (z << 16) | w);
+    const auto x = REX_LOAD_U32(in);
+    const auto y = REX_LOAD_U32(in + 4);
+    const auto z = REX_LOAD_U32(in + 8);
+    const auto w = REX_LOAD_U32(in + 12);
+    const auto pairs = fable_n8::PackPairs(x, y, z, w);
+    REX_STORE_U32(out, uint32_t(_mm_extract_epi32(pairs, 2)));
+    REX_STORE_U32(out + 4, uint32_t(_mm_extract_epi32(pairs, 3)));
     ctx.r3.u64 += 8;
     ++ctx.r8.u64;
     ctx.r11.u64 += 24;

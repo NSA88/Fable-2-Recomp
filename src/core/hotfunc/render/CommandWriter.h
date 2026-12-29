@@ -9,6 +9,32 @@ namespace fable::commands {
 // a split packet can publish the current buffer and switch to another one.
 enum class Payload : uint32_t { state = 1, fetch = 6, constants = 16 };
 
+// A state run has at most 64 words. Flat() is checked by emit before
+// any writes. Aliased guest views preserve the low 12 bits. Require
+// disjoint offsets and no page crossings, even for different guest VAs.
+// Otherwise retain the original forward, word-at-a-time semantics.
+inline bool CanGroupState(uint32_t src, uint32_t dst, unsigned bytes) {
+  const unsigned a = src & 4095, b = dst & 4095;
+  return a + bytes <= 4096 && b + bytes <= 4096 &&
+         (a + bytes <= b || b + bytes <= a);
+}
+
+inline void CopyState(uint8_t* base, uint32_t src, uint32_t dst, unsigned words) {
+  unsigned i = 0;
+  if (words >= 4 && CanGroupState(src, dst, words * 4)) {
+    // Already in guest byte order. No byte swaps or reads past a run.
+    for (; i + 4 <= words; i += 4) {
+      __m128i block;
+      std::memcpy(&block, REX_RAW_ADDR(src + 4 * i), 16);
+      std::memcpy(REX_RAW_ADDR(dst + 4 * i), &block, 16);
+    }
+  }
+  for (; i < words; ++i) {
+    const auto word = REX_LOAD_U32(src + i * 4);
+    REX_STORE_U32(dst + i * 4, word);
+  }
+}
+
 template <Payload kind>
 inline bool emit(PPCContext& ctx, uint8_t* base) {
   constexpr bool constants = kind == Payload::constants;
@@ -78,11 +104,7 @@ inline bool emit(PPCContext& ctx, uint8_t* base) {
     } else if constexpr (fetch) {
       last_fetch = fable_n8::CopyFetch(REX_RAW_ADDR(source), REX_RAW_ADDR(cursor + 4), count);
     } else {
-      // Preserve load/store order, including guest pages monitored by the SDK.
-      for (unsigned i = 0; i < words; ++i) {
-        const auto word = REX_LOAD_U32(source + i * 4);
-        REX_STORE_U32(cursor + 4 + i * 4, word);
-      }
+      CopyState(base, source, cursor + 4, words);
     }
     cursor += 4 * words;
   } while (bits);

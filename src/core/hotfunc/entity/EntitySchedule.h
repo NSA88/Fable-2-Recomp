@@ -26,6 +26,12 @@ inline int32_t Quotient(uint32_t bits, uint32_t divisor_bits) {
   const auto tick = std::bit_cast<int32_t>(bits);
   const auto step = std::bit_cast<int32_t>(divisor_bits);
   if (!step || (step == -1 && tick == std::numeric_limits<int32_t>::min())) return 0;
+  // Arithmetic shift rounds down. Bias negative ticks to match divw
+  // (toward zero), including wrapped ticks and the minimum signed tick.
+  if (step > 0 && std::has_single_bit(divisor_bits)) {
+    const int32_t bias = tick < 0 ? step - 1 : 0;
+    return (tick + bias) >> std::countr_zero(divisor_bits);
+  }
   return tick / step;
 }
 
