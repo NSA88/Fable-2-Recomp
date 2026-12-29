@@ -31,10 +31,10 @@
 // MSR writes and fences are kept and r9 is the value the guest computes, so
 // the only difference from the generated code is one lock acquisition fewer.
 //
-// The register model: master's codegen keeps CR, XER, CTR, the reservation and
-// MSR in PPCContext (the [entrypoint] codegen register flags are all off; see
-// #232), which is what the ctx.cr0 / ctx.xer / ctx.reserved / ctx.msr uses
-// below assume, as in the other refcount overrides.
+// Match the register storage selected by the generated PCH. The two
+// guest functions use CR0 and the reservation only during the retry loop.
+// Copy assignment also uses CR6 after that loop. Neither writes XER.
+// Keep the original context-backed behaviour for upstream's default flags.
 //
 // Guest logic (transcribed in #301 from the generated code; return addresses
 // match the instruction count from each entry point):
@@ -98,6 +98,21 @@ void UpdateUnderGlobalLock(PPCContext& ctx, uint8_t* base, uint32_t guest_addr) 
   static std::recursive_mutex& mutex = rex::thread::global_critical_region::mutex();
   auto& depth = ppc_global_lock_count_();
   auto* const word = reinterpret_cast<uint32_t*>(REX_RAW_ADDR(guest_addr));
+#ifdef REX_CONFIG_RESERVED_AS_LOCAL
+  PPCRegister reserved{};
+#else
+  auto& reserved = ctx.reserved;
+#endif
+#ifdef REX_CONFIG_CR_AS_LOCAL
+  PPCCRRegister cr0{};
+#else
+  auto& cr0 = ctx.cr0;
+#endif
+#ifdef REX_CONFIG_XER_AS_LOCAL
+  PPCXERRegister xer{};
+#else
+  auto& xer = ctx.xer;
+#endif
   do {
     std::atomic_thread_fence(std::memory_order_seq_cst);  // mfmsr
     std::lock_guard<std::recursive_mutex> locked(mutex);
@@ -107,20 +122,20 @@ void UpdateUnderGlobalLock(PPCContext& ctx, uint8_t* base, uint32_t guest_addr) 
     // REX_ENTER_GLOBAL_LOCK's increment.
     ctx.r9.u64 = depth.fetch_add(1) ? 0u : 0x8000u;
 
-    ctx.reserved.u32 = *word;                             // lwarx r10
-    ctx.r10.u64 = __builtin_bswap32(ctx.reserved.u32);
+    reserved.u32 = *word;                             // lwarx r10
+    ctx.r10.u64 = __builtin_bswap32(reserved.u32);
     ctx.r10.s64 += Delta;                                 // addi r10,r10,Delta
-    ctx.cr0.lt = 0;                                       // stwcx. r10
-    ctx.cr0.gt = 0;
-    ctx.cr0.eq = __sync_bool_compare_and_swap(word, ctx.reserved.s32,
+    cr0.lt = 0;                                       // stwcx. r10
+    cr0.gt = 0;
+    cr0.eq = __sync_bool_compare_and_swap(word, reserved.s32,
                                               __builtin_bswap32(ctx.r10.s32));
-    ctx.cr0.so = ctx.xer.so;
+    cr0.so = xer.so;
 
     std::atomic_thread_fence(std::memory_order_seq_cst);  // mtmsrd r9
     ctx.msr = (ctx.r9.u32 & 0x8020u) | (ctx.msr & ~0x8020u);
     [[maybe_unused]] const auto old_depth = depth.fetch_sub(1);
     assert(old_depth >= 1);
-  } while (!ctx.cr0.eq);  // the mutex is released at the end of each pass
+  } while (!cr0.eq);  // the mutex is released at the end of each pass
 }
 
 // Prologue: mflr r12; stw r12,-8(r1); [std r30,-24(r1);] std r31,-16(r1);
@@ -184,18 +199,28 @@ extern "C" void CopyAssign_RefCounted_821F0108(PPCContext& __restrict ctx, uint8
   // write from another thread in between is seen, as in the guest).
   REX_STORE_U32(ctx.r31.u32, ctx.r8.u32);
   UpdateUnderGlobalLock<1>(ctx, base, ctx.r7.u32);
-  ctx.cr6.compare<uint32_t>(ctx.r30.u32, ctx.r31.u32, ctx.xer);
-  if (!ctx.cr6.eq) {
+#ifdef REX_CONFIG_CR_AS_LOCAL
+  PPCCRRegister cr6{};
+#else
+  auto& cr6 = ctx.cr6;
+#endif
+#ifdef REX_CONFIG_XER_AS_LOCAL
+  PPCXERRegister xer{};
+#else
+  auto& xer = ctx.xer;
+#endif
+  cr6.compare<uint32_t>(ctx.r30.u32, ctx.r31.u32, xer);
+  if (!cr6.eq) {
     ctx.r11.u64 = REX_LOAD_U32(ctx.r31.u32);
-    ctx.cr6.compare<uint32_t>(ctx.r11.u32, 0, ctx.xer);
-    if (!ctx.cr6.eq) {
+    cr6.compare<uint32_t>(ctx.r11.u32, 0, xer);
+    if (!cr6.eq) {
       ctx.r3.u64 = ctx.r31.u64;
       ctx.lr = 0x821F016C;
       Release_RefCounted_821C67D8(ctx, base);
     }
     ctx.r11.u64 = REX_LOAD_U32(ctx.r30.u32);
-    ctx.cr6.compare<uint32_t>(ctx.r11.u32, 0, ctx.xer);
-    if (!ctx.cr6.eq) {
+    cr6.compare<uint32_t>(ctx.r11.u32, 0, xer);
+    if (!cr6.eq) {
       REX_STORE_U32(ctx.r31.u32, ctx.r11.u32);
       ctx.r11.s64 += 12;  // the object's refcount
       UpdateUnderGlobalLock<1>(ctx, base, ctx.r11.u32);
