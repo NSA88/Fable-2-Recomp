@@ -1,6 +1,6 @@
 # In-game benchmark: overview
 
-**Status:** in progress; works in the game (branch `feature/benchmark-menu`, on top of `feature/benchmark-npc-test` and `feature/benchmark-bowerstone`) · **Commits:** bb79306 (research), adbb4dc (results and commit stamp), f0d5a65 (the run), 53b665e (Bowerstone Market), 9436183 (the test with people), adca002 (limits), 4d62c11 (window size), c6d44b2 (menu) · **Last checked against:** dbdd03b
+**Status:** in progress; works in the game (branch `feature/benchmark-menu`, on top of `feature/benchmark-npc-test` and `feature/benchmark-bowerstone`); the living world in open PR #328 (branch `feature/benchmark`) · **Commits:** bb79306 (research), adbb4dc (results and commit stamp), f0d5a65 (the run), 53b665e (Bowerstone Market), 9436183 (the test with people), adca002 (limits), 4d62c11 (window size), c6d44b2 (menu), 8545e94 (living world, #328) · **Last checked against:** dbdd03b
 
 ## What it will do
 
