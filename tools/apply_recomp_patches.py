@@ -323,7 +323,11 @@ def apply_n4_curve(files):
 def apply_native_passes(files):
     """Validate the full N8 codegen output before editing its native paths."""
     verify_blend_helpers(files)
-    applied_total = sum(apply_native_loop(files, *row) for row in NATIVE_LOOPS)
+    # The measured M4 link used the original particle, phase, bounds and
+    # trail loops. Keep the optional experiments available to standalone users.
+    m4 = "--m4" in sys.argv[2:]
+    applied_total = sum(apply_native_loop(files, *row) for row in NATIVE_LOOPS
+                        if not m4 or row[3] == "NativePose.h")
     applied_total += apply_n1(files)
     applied_total += apply_n3_time(files)
     applied_total += apply_n4_spans(files)
@@ -332,7 +336,8 @@ def apply_native_passes(files):
     applied_total += n5_menu.apply(GENERATED_DIR)
     import n5_path, n5_particle
     applied_total += n5_path.apply(GENERATED_DIR)
-    applied_total += n5_particle.apply(GENERATED_DIR)
+    if not m4:
+        applied_total += n5_particle.apply(GENERATED_DIR)
     import n6_menu
     applied_total += n6_menu.apply(GENERATED_DIR)
     import n7_gc

@@ -6,6 +6,9 @@
 // recorder there, so none of that happens on the game's threads. What the
 // other threads need is in fable2_bench_state.h.
 #pragma once
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -157,6 +160,22 @@ class GameHost final : public Host {
       frame.zones.pipeline_wait_ms = ms(FrameZone::kPipelineWait);
       frame.draws = row.zone_calls[static_cast<uint32_t>(FrameZone::kDraw)];
       out.push_back(frame);
+    }
+    if (const char* path = std::getenv("N8_BENCH_CSV")) {
+      const auto utc = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+      const double offset = utc - NowSeconds();
+      if (auto* fp = std::fopen(path, "ab")) {
+        size_t i = 0;
+        for (const auto& row : frames_) {
+          const double end = row.end_us / 1e6 + clock_offset_;
+          if (end - row.frame_us / 1e6 < from || end > to) continue;
+          const auto& f = out[i++];
+          std::fprintf(fp, "%.6f,%.6f,%.6f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u\n",
+            from + offset, to + offset, end + offset, f.zones.frame_ms, f.zones.limiter_ms, f.zones.reg_wait_ms,
+            f.zones.fence_wait_ms, f.zones.idle_ms, f.zones.pipeline_wait_ms, unsigned(f.draws));
+        }
+        std::fclose(fp);
+      }
     }
     return out;
   }

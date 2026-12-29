@@ -4,3 +4,4 @@
 *.cmd text eol=crlf
 *.bat text eol=crlf
 *.sh text eol=lf
+tools/m4-layout.json text eol=lf

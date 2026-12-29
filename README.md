@@ -26,30 +26,32 @@ Use an **x64 Developer Command Prompt for Visual Studio** with the C++ Build Too
 ```bat
 git clone --branch experimental/m4-upstream --single-branch https://github.com/NSA88/Fable-2-Recomp.git Fable2-M4
 cd Fable2-M4
-git submodule init -- thirdparty/rexglue-sdk
-git config submodule.thirdparty/rexglue-sdk.url https://github.com/NSA88/rexglue-sdk.git
 git submodule update --init -- thirdparty/rexglue-sdk
 git rev-parse HEAD:thirdparty/rexglue-sdk
 git -C thirdparty/rexglue-sdk rev-parse HEAD
 ```
 
-The last two commands must agree. For this snapshot both print `9654eb9ab6584ad1e72ba5f6c13438666839da36`. The local URL override fetches the fork directly while the game’s gitlink selects the exact revision. Leave the SDK at that revision. The build prepares its nested dependencies, including the compatible libmspack revision where needed.
+The last two commands must agree. The public build pins [`ff7e5d6`](https://github.com/NSA88/rexglue-sdk/commit/ff7e5d6fca495a393d4bc07c86fc284ad91b4b4d), which includes the guest signal header used by the measured build. The table above preserves the historical comparison points. Git follows the fork URL in [.gitmodules](.gitmodules). Leave the SDK at the pinned revision. The build prepares its nested dependencies.
 
 ### 2. Supply the game and build Release
 
 Place **copies** of `default.xex` and the matching `data\` directory in the project root beside [fable_2_manifest.toml](fable_2_manifest.toml). The build stages Lua scripts and updates the working copy of the data manifest. Keep the original extraction separate. Check [supported game versions](constants/game_versions.json) before generating code.
 
+For the measured **Windows x64 Haswell** configuration, use a CPU supporting the Haswell instruction set, including AVX2, FMA and BMI2. In the developer prompt run
+
 ```bat
 python -m pip install pefile
 python tools\generate_game_versions.py --check
-build.cmd -release fable_2
+build_m4.cmd
 ```
 
-[build.cmd](build.cmd) builds the source SDK, stages the runtime and GPU plugin, generates C++ from the guest executable and compiles the game. A bare `build.cmd` selects code generation in Debug. For performance tests use the Release executable. To build the launcher separately, run `build.cmd launcher`.
+[build_m4.cmd](build_m4.cmd) builds the pinned SDK and both renderers, runs code generation, applies the reviewed M4 transformations and links the game. It also prepares an isolated test profile. The build does not start the game. On older x86-64-v2 CPUs use `build.cmd -release fable_2` instead. This retains the source transformations, with ISA-specific fallbacks and without the Haswell measurement flags. Use a clean checkout when changing profiles.
 
-### 3. Start one renderer
+### 3. Choose how to run it
 
-Run **one** of these commands from the project root. Keep the new DLLs next to the executable. Use a separate output directory for each build you compare.
+**To reproduce the recorded M4 setup**, run `run_m4.cmd` from the repository root after `build_m4.cmd`. The [profile tool](tools/m4_profile.py) keeps its settings, saves and benchmark CSV under `out\build\win-amd64-release\m4-profile`. It preserves existing settings and reports drift. Use a separate test save. This experiment uses Vulkan, 1280×720, 1× scaling, a 60 Hz guest limit and 60 FPS host limit, two gamepads, 160% stereo boost, disabled MSAA and motion blur, and the gameplay-changing villager option described below. **Lower your audio volume before testing.**
+
+**For ordinary play**, start the executable directly with your own settings. For Vulkan run
 
 ```bat
 out\build\win-amd64-release\fable_2.exe --game_data_root="%CD%" --gpu_plugin=xenos-vulkan
@@ -63,8 +65,9 @@ For Direct3D 12 use the same executable with `--gpu_plugin=xenos`. Windows stage
 - If the SDK directory is empty, repeat step 1 in a Git clone. An archive download lacks the submodule checkout. For a toolchain error, check `where clang++`, `where ninja`, `cmake --version` and the x64 developer environment.
 - A generated-function hash or anchor mismatch means a transformation could not verify its input. Check the game version, manifest and SDK revision. Retry from a fresh build directory. Preserve the guard and report the first failing function.
 - Linux x86-64 has an inherited [build script](build.sh) using Clang 20, CMake and Ninja. With the game files in place, run `bash build.sh`. This M4 runtime comparison covered Windows and Vulkan. Linux, other architectures and D3D12 need their own validation.
-- **The measured executable used extra local build steps.** The checked-in [patch driver](tools/apply_recomp_patches.py) installs many of the changes below. Three additional transformation modules, [scene preparation](tools/m2_scene.py), [command writing](tools/m3_commands.py) and [native helpers](tools/n8_native.py), were applied separately to generated units for the local test. The standard build does not invoke those three modules. The local CSV instrumentation and prepared objects are also outside this checkout. Matching Git hashes establishes the source versions, not an identical executable or identical performance.
-- The local measurement used Haswell-targeted objects. Selected packet, pose and scheduling comparisons also ran with AVX and AVX2 disabled. A complete build on an older processor still needs validation. A fresh clone passed the SDK revision and game-version checks. The full game was not rebuilt from scratch for this documentation.
+- [CMake](cmake/M4.cmake) seeds the original 295-way [address assignment](tools/m4-layout.json) before generation. [The M4 pass](tools/m4_build.py) runs after the baseline [patch driver](tools/apply_recomp_patches.py). It builds 17 replacement units for scene preparation, command writing, native helpers and the two controller-menu hooks, plus a separate unit for 36 register helpers. Newer host symbols map to their original guest names through [M4Aliases.cmake](cmake/M4Aliases.cmake).
+- Every build of the M4 transformations checks [298 normalized source hashes](tools/m4-units.json) from the tested link inputs. This includes the 295 guest units, initialization, registration and the register helpers. A mismatch stops the build. When migrating from an older checkout, start with a clean generated directory. Keep your game files separate. Do not refresh hashes to silence an error.
+- The Haswell profile enables phase and command telemetry and checks every one of the 60,753 guest symbols in `fable_2.map` against its [tested link provider](tools/m4_link.py). Recorded benchmark windows append to `perf/benchmark.csv` in the profile. Matching source inputs and symbol bindings does not establish a byte-identical executable or guarantee identical frame times on another system.
 
 </details>
 
@@ -84,10 +87,10 @@ For Direct3D 12 use the same executable with `--gpu_plugin=xenos`. Windows stage
 
 ### Rendering, effects and timing
 
-- **Scene preparation in the local test build.** [Scene](src/core/hotfunc/render/Scene.h) uses bounded resource polling and rechecks mutable handles. [Draw lists](src/core/hotfunc/render/DrawList.h) preserve the guest permutation for equal depths, important when transparent objects overlap. [Visibility](src/core/hotfunc/render/Visibility.h) and [sweep queries](src/core/hotfunc/render/SweepQuery.h) group comparisons while retaining endpoint order and edge cases. The native register helpers transfer bounded big-endian GPR/LR frames.
-- **Command generation in the local test build.** [CommandWriter](src/core/hotfunc/render/CommandWriter.h) groups adjacent state, fetch and constant registers and checks packet capacity before writing. M4 copies four state words at once only for disjoint page offsets with no page crossing. Potential aliases and tails retain forward word order. [StateScope](src/core/hotfunc/render/StateScope.h) handles restoration across callbacks. This targets CPU overhead per draw while keeping buffer switches and guest-visible results.
+- **Scene preparation in M4.** [Scene](src/core/hotfunc/render/Scene.h) uses bounded resource polling and rechecks mutable handles. [Draw lists](src/core/hotfunc/render/DrawList.h) preserve the guest permutation for equal depths, important when transparent objects overlap. [Visibility](src/core/hotfunc/render/Visibility.h) and [sweep queries](src/core/hotfunc/render/SweepQuery.h) group comparisons while retaining endpoint order and edge cases. The native register helpers transfer bounded big-endian GPR/LR frames.
+- **Command generation in M4.** [CommandWriter](src/core/hotfunc/render/CommandWriter.h) groups adjacent state, fetch and constant registers and checks packet capacity before writing. M4 copies four state words at once only for disjoint page offsets with no page crossing. Potential aliases and tails retain forward word order. [StateScope](src/core/hotfunc/render/StateScope.h) handles restoration across callbacks. This targets CPU overhead per draw while keeping buffer switches and guest-visible results.
 - **Lighting and halos.** [Light modulation](src/core/hotfunc/render/LightModulation.h) smoothly interpolates per-light targets spaced two to three real seconds apart. It halves the excursion of clamped brightness and variable reach around neutral while retaining the guest random-state updates. [Fire halos](src/core/hotfunc/render/LocalFireHalo.h) use a separate warm, animated-light test, 72% size and 60% intensity, fading from 10 to 42 game units. This second adjustment affects the billboard. Ground illumination uses the separate light path. The color and animation test is a heuristic, so other warm effects deserve visual checks.
-- **Particles, trails and matrices.** Native [trail updates](src/core/hotfunc/render/NativeTrail.h), effect bounds, phase advances and a [4×4 matrix product](src/core/hotfunc/render/NativeMatrix.cpp) reduce repeated vector work. Guest memory views, vector temporaries and remaining loop iterations matter for downstream effects. Pathfinding instrumentation observes guest events without consuming them.
+- **Particles, trails and matrices.** The [native matrix product](src/core/hotfunc/render/NativeMatrix.cpp) is linked. The measured link used the original particle, phase, bounds and trail loops across six units. M4 keeps those paths, even when the old particle switch is present. The alternative [trail](src/core/hotfunc/render/NativeTrail.h) and particle experiments remain available in the source tree.
 - **Wait behavior.** The frame update inlines its guest timebase query. The [frame limiter](src/core/hotfunc/vblank/FrameLimiterWait_82242628.cpp) tries four short polls before sleeping. [Occlusion waits](src/core/hotfunc/render/OcclusionQueryWait_8220BDD8.cpp) back off after repeated checks. This avoids paying a timer wake-up for very short handoffs while still letting other threads run during longer waits. No higher frame cap is required.
 - **SDK work.** The [matching runtime guide](https://github.com/NSA88/rexglue-sdk/blob/experimental/m4-upstream/README.md) covers Vulkan binding plans, queue wake-ups, pipeline and shader caches, query completion, D3D12 descriptors, HDR, file I/O, memory tracking, skinning, XMA decoding and SDL audio. Several fast paths are optional. A CPU-limited system and a GPU-limited system can respond differently.
 
@@ -109,7 +112,7 @@ The test profile enabled `menu_layout_cache`, `native_overlapping_copy` and `nat
 | Group | Examples set to `1` | Purpose |
 | --- | --- | --- |
 | Lua and UI | `FABLE_N7_GC`, `FABLE_N7_WORLD_GC`, `FABLE_N7_LOOKUP`, `FABLE_N6_MENU`, `FABLE_N4_CURVES` | Measure specialized collection, string lookup and menu paths |
-| Game and effects | `FABLE_N8_NAME_HASH`, `FABLE_N5_PARTICLES`, `FABLE_N8_NPC_STATS` | Name hashing, particle prefixes and NPC counters |
+| Game and effects | `FABLE_N8_NAME_HASH`, `FABLE_N5_PARTICLES`, `FABLE_N8_NPC_STATS` | Name hashing and NPC counters. The particle switch is inert in the tested link |
 | Renderer | `FABLE_N6_DRAW`, `FABLE_N6_COPY`, `FABLE_N8_VULKAN`, `FABLE_N8_SUBMIT` | Guarded binding and transfer paths, cache reuse and submission timing |
 | Streaming | `FABLE_N5_STREAM`, `FABLE_N8_STREAM` | Windows mapping and sequential bank read-ahead |
 

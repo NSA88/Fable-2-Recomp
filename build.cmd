@@ -138,6 +138,8 @@ set "CODEGENTOOL=%~dp0out\tooling\runtime-sdk\win-amd64\bin\rexglue.exe"
 rem Bootstrap CMake integration from the existing manifest on a fresh clone.
 rem Do not run rexglue init: that would replace the project's authored files.
 if not exist "generated\rexglue.cmake" (
+    if not exist "generated\default" mkdir "generated\default" || exit /b 1
+    copy /y "tools\m4-layout.json" "generated\default\codegen.partition.json" >nul || exit /b 1
     "%CODEGENTOOL%" codegen fable_2_manifest.toml || exit /b 1
 )
 

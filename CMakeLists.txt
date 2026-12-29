@@ -32,6 +32,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Needed by the recomp-level patch step below (tools/apply_recomp_patches.py).
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
+include(cmake/M4.cmake)
 include(generated/rexglue.cmake)
 set(FABLE2_CODEGEN_TOOL "" CACHE FILEPATH "Standalone compatible ReXGlue codegen tool")
 if(FABLE2_CODEGEN_TOOL)
@@ -173,13 +174,13 @@ endif()
 # mirrors those patches into codegen's emitted C++ instead, and runs between
 # codegen and compiling fable_2_recomp (keyed on the codegen stamp), so the
 # patches survive codegen re-runs. Missing anchors fail the build. Skip all
-# with FABLE2_RECOMP_PATCHES=0 in the build environment (A/B runs).
+# with FABLE2_RECOMP_PATCHES=0 in a separate portable build (A/B runs).
 if(TARGET fable_2_recomp)
     add_custom_command(
         OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/recomp_patches.stamp"
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/apply_recomp_patches.py
-                ${CMAKE_CURRENT_SOURCE_DIR}/generated/default
+                ${CMAKE_CURRENT_SOURCE_DIR}/generated/default --m4
         COMMAND ${CMAKE_COMMAND} -E touch
                 "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/recomp_patches.stamp"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/codegen.build.stamp"
@@ -201,6 +202,7 @@ if(TARGET fable_2_recomp)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/m1_texture_decode.py
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/m1_texture_residency.py
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/m1_collision.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/n8_halo.py
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/m2_light.py
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "Applying recomp-level patches to generated code"
@@ -210,6 +212,7 @@ if(TARGET fable_2_recomp)
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated/default/recomp_patches.stamp")
     add_dependencies(fable_2_recomp fable_2_recomp_patches)
 endif()
+m4_attach()
 
 # --- Guest function-call tracing (fable2_func_trace.log) -------------------
 # Rexglue codegen emits REX_FUNC_PROLOGUE() at the top of every recompiled
