@@ -163,11 +163,26 @@ def trim_export_table(dll, keep):
     return new_nf
 
 
-def clean_dir(directory, stamp, quiet):
+def runtime_api(path):
+    """Read the pinned SDK's explicit, one-symbol-per-line runtime interface."""
+    if not path:
+        return set()
+    with open(path, encoding="utf-8-sig") as src:
+        lines = [line.partition(";")[0].strip() for line in src]
+    lines = [line for line in lines if line]
+    if len(lines) < 2 or lines[0] != "EXPORTS" or any(len(s.split()) != 1 for s in lines[1:]):
+        raise ValueError(f"Unexpected SDK runtime definition format: {path}")
+    return set(lines[1:])
+
+
+def clean_dir(directory, stamp, quiet, runtime_def=None):
+    required = runtime_api(runtime_def)
     dlls = sorted(glob.glob(os.path.join(directory, "*.dll")))
     exes = sorted(glob.glob(os.path.join(directory, "*.exe")))
 
     runtime = [d for d in dlls if os.path.basename(d).lower() in REX_RUNTIME]
+    if required and not runtime:
+        raise ValueError("Missing staged M4 runtime")
     consumers = list(exes) + [d for d in dlls
                               if os.path.basename(d).lower().startswith("rexgpu-xenos")]
 
@@ -194,8 +209,15 @@ def clean_dir(directory, stamp, quiet):
         try:
             rt_exports = export_names(rt)
         except Exception:
+            if required:
+                raise
             continue
-        keep = want_names | {n for n in rt_exports if "@rex@" in n}
+        missing = required.difference(rt_exports)
+        if missing:
+            raise ValueError(f"{rt} is missing SDK exports: {sorted(missing)[:5]}")
+        keep = required | want_names | {n for n in rt_exports if "@rex@" in n}
+        if required and set(rt_exports) == required:
+            continue
         before = len(rt_exports)
         newcount = trim_export_table(rt, keep)
         if newcount:
@@ -228,8 +250,9 @@ def main():
     ap.add_argument("directory")
     ap.add_argument("--stamp", type=lambda x: int(x, 0), default=DEFAULT_STAMP)
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--runtime-def", help="Preserve and verify the SDK runtime API")
     args = ap.parse_args()
-    clean_dir(args.directory, args.stamp, args.quiet)
+    clean_dir(args.directory, args.stamp, args.quiet, args.runtime_def)
 
 
 if __name__ == "__main__":

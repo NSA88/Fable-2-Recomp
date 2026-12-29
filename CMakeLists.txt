@@ -611,11 +611,16 @@ elseif(WIN32)
         if(FABLE2_PEFILE_MISSING)
             message(FATAL_ERROR "The post-build PE cleaning needs pefile: ${Python3_EXECUTABLE} -m pip install pefile")
         endif()
+        # Keep the SDK's public API even when this exe has no static import
+        # for a particular frame-recorder or ImGui entry point.
+        set(m4_runtime_def "${REXGLUE_SDK_SOURCE}/src/system/rexruntime.def")
+        set_property(TARGET fable_2 APPEND PROPERTY LINK_DEPENDS
+            "${m4_runtime_def}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/repro/clean_pe.py")
         add_custom_command(TARGET fable_2 POST_BUILD
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/tools/repro/clean_pe.py
                     $<TARGET_FILE_DIR:fable_2>
-                    --quiet
+                    --runtime-def "${m4_runtime_def}" --quiet
             COMMENT "Trimming exports + normalizing PE (stable, AV-clean build)"
             VERBATIM)
     else()
