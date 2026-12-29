@@ -18,6 +18,8 @@
 #include "fable_2_pch.h"
 
 #include <cstring>
+#include "fable2_config.h"
+#include "guest_memory_views.h"
 
 extern "C" void __imp__MemCpy_SdkRuntime_82CA2C60(PPCContext& ctx, uint8_t* base);
 extern "C" void __imp__MemCpy_Aligned_82CA30E8(PPCContext& ctx, uint8_t* base);
@@ -29,40 +31,12 @@ namespace {
 // See rexglue-sdk/src/system/xmemory.cpp, map_info and PhysicalHeap.
 // The 8/9 XEX views alias, as do the A/C/E physical views. E is skewed
 // by 4 KiB even when the OS maps files at a coarser granularity.
-inline bool Flat(uint32_t a, uint32_t n) {
-  if (!n) return true;
-  const uint32_t last = a + (n-1);
-  if (last < a) return false;
-  if (a < 0x80000000u) return last < 0x7f000000u;
-  if (a < 0xa0000000u) return ((a ^ last) >> 28) == 0;
-  if (last >= 0xfffff000u) return false;
-  return ((a ^ last) >> 29) == 0;
-}
-
-inline bool Overlap(uint32_t d, uint32_t s, uint32_t n) {
-  return (d < s ? s-d : d-s) < n;
-}
-
-inline uint32_t Physical(uint32_t a) {
-  return (a & 0x1fffffffu) + (a >= 0xe0000000u ? 4096u : 0u);
-}
-
-// Precondition: each span is within one view. Only test aliases across
-// distinct views. Ordinary same-view overlap is handled by the caller.
-inline bool Aliased(uint32_t d, uint32_t s, uint32_t n) {
-  if ((d & s & 0x80000000u) == 0 || !((d ^ s) >> 28)) return false;
-  if (d >= 0xa0000000u && s >= 0xa0000000u)
-    return ((d ^ s) >> 29) && Overlap(Physical(d),Physical(s),n);
-  if (d < 0xa0000000u && s < 0xa0000000u)
-    return Overlap(d & 0x0fffffffu, s & 0x0fffffffu,n);
-  return false;
-}
-
-// The ordinary virtual heap dominates small non-overlapping copies.
-[[gnu::always_inline]] inline bool SafePair(uint32_t d, uint32_t s, uint32_t n) {
-  const uint32_t high = d > s ? d : s;
-  if (uint64_t(high)+n <= 0x7f000000ull) return true;
-  return Flat(d,n) && Flat(s,n) && !Aliased(d,s,n);
+namespace views = fable2::hotfunc::memory;
+using views::Overlap;
+inline bool Flat(uint32_t a, uint32_t size) { return views::WithinOneView(a, size); }
+inline uint32_t Physical(uint32_t a) { return views::PhysicalOffset(a); }
+inline bool SafePair(uint32_t d, uint32_t s, uint32_t n) {
+  return views::FlatAndUnaliased(d, s, n);
 }
 
 // The 32-bit fill word the guest memset builds from r4.
@@ -170,7 +144,8 @@ inline bool CoversReturnSlot(uint32_t dst, uint32_t size, uint32_t slot) {
   const bool overlap = Overlap(d,s,n);
   // A short, 8-byte-aligned copy is already cheap in the generated code.
   if (!SafePair(d,s,n) || CoversReturnSlot(d, n, ctx.r1.u32 - 8) || (overlap &&
-      (d >= s || d < 4096 || n < 64 || (n < 128 && ((s-d)&7)==0)))) [[unlikely]] {
+      (!fable2::config::Get().native_overlapping_copy || ctx.r5.u64 != n ||
+       d >= s || d < 4096 || n < 64 || (n < 128 && ((s-d)&7)==0)))) [[unlikely]] {
     return __imp__MemCpy_SdkRuntime_82CA2C60(ctx,base);
   }
   // Preserve the guest spill and reload on the remaining native copies.

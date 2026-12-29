@@ -18,9 +18,9 @@
 // real screen edges.
 //
 // How the Lua gets in: every presentation goes through
-// ProcessAndProcessAndProcess21_823FE988 when it loads, which runs short Lua
+// GuiPresentation_RunLoadScripts_823FE988 when it loads, which runs short Lua
 // strings in it ("GUI:StoreScriptsDirectoryAndLoadAppropriateScripts()") with
-// ConstructRefCounted_8222CF18 + ProcessAndVcallAndProcess16_823F8908. The
+// ConstructRefCounted_8222CF18 + GuiPresentation_RunLuaString_823F8908. The
 // hook below runs one more string the same way, after the game's own.
 //
 // Layout log (fit_window_ui_log = true): writes [ui-layout] lines to the main
@@ -32,6 +32,8 @@
 
 #pragma once
 
+#include <cstdlib>
+#include "fable2_config.h"  // [perf] menu_layout_cache
 #include "fable2_ui_events.h"
 #include "pubgame_cursor.h"  // the pub game tables' letterbox (TickVideo; src/input/)
 #include <rex/cvar.h>
@@ -44,7 +46,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
-#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -78,17 +79,28 @@ namespace fable2::fitwindow::ui {
 
 namespace detail {
 
-// N7 keeps the original test path available for a direct comparison.
-inline bool FastLayout() {
-  static const bool active = [] {
-    const char* value = std::getenv("FABLE_N7_MENU");
-    return value && value[0] == '1' && value[1] == 0;
+// [perf] menu_layout_cache: the menu fix in kScript records the moves it
+// makes and replays them, instead of searching each menu's element tree on
+// every update (see docs/feature/menu_layout_cache/).
+inline bool MenuLayoutCache() {
+  // Retain the N7 opt-in for existing profiles, with one layout cache.
+  static const bool legacy = [] {
+    const char* setting = std::getenv("FABLE_N7_MENU");
+    return setting && setting[0] == '1' && !setting[1];
   }();
-  return active;
+  return legacy || fable2::config::Get().menu_layout_cache;
 }
+
+// Test builds log the layout whatever fit_window_ui_log says, because L's
+// config file does not reach this cvar. Bump kBuild with each test zip.
+// The menu layout cache turns that off: it only replays while the tree log
+// is off (logTree in kScript), so with the cache on, fit_window_ui_log
+// alone decides.
+inline constexpr bool kAlwaysLogLayout = true;
 inline constexpr int kBuild = 56;
 inline bool LogLayout() {
-  return !FastLayout() || REXCVAR_GET(fit_window_ui_log);
+  if (MenuLayoutCache()) return REXCVAR_GET(fit_window_ui_log);
+  return kAlwaysLogLayout || REXCVAR_GET(fit_window_ui_log);
 }
 
 inline std::atomic<rex::memory::Memory*> g_memory{nullptr};
@@ -138,7 +150,8 @@ inline bool ReadGuestString(uint32_t address, std::string& out) {
 }
 
 // The Lua run in each presentation, after a first line that sets A (window
-// aspect), dx (extra canvas units per side), moveHud and logTree. Lua 5.1; every Gameface call is wrapped in pcall so a missing element or
+// aspect), dx (extra canvas units per side), moveHud, logTree and
+// layoutCache ([perf] menu_layout_cache). Lua 5.1; every Gameface call is wrapped in pcall so a missing element or
 // attribute cannot stop the rest of the presentation's scripts.
 inline constexpr const char kScript[] = R"lua(
 local function out(s) if logTree then pcall(output, "[fitwin] " .. s) end end
@@ -313,15 +326,27 @@ end
 -- alone. At 16:9 the target is the authored value.
 local first, applied, last, settle, settleN, resent = {}, {}, {}, {}, {}, {}
 local fixTick = 0  -- per-frame counter (the onUpdate hook below)
--- Record layout operations, never the coordinates the animation owns.
--- All handles and histories are scoped to this presentation.
+-- Menu layout cache (layoutCache, [perf] menu_layout_cache). A full pass of
+-- fixMenus records each nudge it makes (element, key, attribute, delta) in
+-- `recording`; at the end of the pass that list becomes `plan`, and later
+-- updates replay it through track() instead of searching the element tree
+-- again (replay below). Only the moves are recorded: the values themselves
+-- are read fresh on every replay, so the animation and settle logic in
+-- track() works as before. `rebuild` asks for a full pass on the next update.
+-- Every presentation runs its own copy of this script, so a plan belongs to
+-- one screen.
 local plan, recording, rebuild
 local function track(e, key, name, mul, p, k)
   if not e then return end
   k = k or key .. "." .. name
+  -- A value the game puts back every frame (build 8: the Boy and Girl
+  -- cards) is one it animates; fighting it only flickers, so give up.
   if (applied[k] or 0) > 10 then return end
   local v
-  if fastLayout and first[k] ~= nil then
+  -- With the cache, an attribute seen before is read with one getAttribute
+  -- call instead of attr()'s two. A failed read means the element is gone
+  -- or changed, so the next update makes a full pass.
+  if layoutCache and first[k] ~= nil then
     local ok, current = pcall(getAttribute, e, name)
     if ok and type(current) == "number" then v = current end
     if not v then rebuild = true end
@@ -329,8 +354,6 @@ local function track(e, key, name, mul, p, k)
   if not v then v = attr(e, name) end
   if v == nil then return end
   if first[k] == nil then first[k] = v applied[k] = 0 end
-  -- A value the game puts back every frame (build 8: the Boy and Girl
-  -- cards) is one it animates; fighting it only flickers, so give up.
   local want = mul and first[k] * p or first[k] + p
   if math.abs(v - want) < 0.0005 or (math.abs(v - want) < 0.01 and not (last[k] and math.abs(want + 0.002 - v) < 0.0005)) then
     -- Already reads as wanted, but a value set while the element's own
@@ -377,7 +400,9 @@ local function track(e, key, name, mul, p, k)
   pcall(setAttribute, e, name, want)
   last[k] = want
   if applied[k] > 10 then
-    rebuild = true  -- childMove may need to descend one level
+    -- childMove then moves this element's children instead, which only a
+    -- full pass finds.
+    rebuild = true
     out(key .. " " .. name .. " is driven by the game every frame, left alone")
   else
     fout(string.format("%s %s %.2f -> %.2f", key, name, v, want))
@@ -387,6 +412,10 @@ local function nudge(e, key, name, delta)
   if not e then return end
   local k = key .. "." .. name
   if recording then
+    -- owners: the element each key was applied to. When a full pass finds
+    -- a key on another element (the game swapped a page for a new one) that
+    -- does not sit at the value set here, the key's history is dropped, so
+    -- the new element's own value becomes its base.
     local old = plan and plan.owners[k]
     if old and old ~= e then
       local v = attr(e, name)
@@ -561,10 +590,11 @@ local function pauseFade()
     pcall(setAttribute, fadeCam, "position.z", want)
   end
 end
--- At zero offset the game already maintains every position. After any
--- resize that changes the targets, use the general replay path even when
--- returning to zero so overrides are undone and slide resets are handled.
-local untouched = fastLayout and math.abs(A - 16/9) < 0.00005
+-- At 16:9 (dx 0) every target is the value the game authored, so with the
+-- cache a menu loaded at 16:9 makes one pass and then leaves the layout to
+-- the game. The tolerance covers BuildScript writing the aspect with four
+-- decimals (16:9 arrives as 1.7778).
+local untouched = layoutCache and math.abs(A - 16/9) < 0.00005
 local function snapshot(parent)
   if not parent then return end
   local list, copy = kids(parent), {}
@@ -583,6 +613,12 @@ local function updateShadow()
   local want = dx > 0.5 and 0 or first["FrontPage/shadow.opacity"]
   if attr(shadow, "opacity") ~= want then pcall(setAttribute, shadow, "opacity", want) end
 end
+-- Replays the plan and returns true, or returns false when a full pass is
+-- needed: there is no plan yet, an element the plan uses was replaced (the
+-- children of Layer, Pages, the menu column or the right cover changed),
+-- the offsets changed (aspect, `__fitwin_tune`, the cards waiting or not),
+-- a rebuild was asked for, the tree log is on, or every 30th update (pages
+-- can swap nested components without their parent changing).
 local function replay(waiting)
   if not plan then return false end
   if plan.untouched or not sameChildren(layer, plan.layer) then
@@ -636,12 +672,14 @@ local function fixMenus()
     -- Tell the host a menu is open: menus play small Bink previews (the
     -- Abilities pages), which must not letterbox the whole screen.
     if fixTick % 10 == 0 then pcall(output, "[fitwin-menu]") end
+    -- At 16:9 every target is the authored value, so after the first pass
+    -- there is nothing to move (until the aspect changes: see onUpdate).
     if untouched and fixTick > 0 then pauseFade() return end
     local bx = boy and girl and attr(boy, "position.x")
     local waiting = bx and math.abs(bx) > 500
     if untouched then
       recording = {untouched=true, owners={}}
-    elseif fastLayout then
+    elseif layoutCache then
       if replay(waiting) then pauseFade() return end
       rebuild = false
       recording = {dx=dx, cover=cover, page=page, card=card, bookCover=bookCover,
@@ -753,9 +791,10 @@ local function fixMenus()
     for i = 1, #masks do
       nudge(masks[i][1], "Mask" .. i .. "/" .. masks[i][2], "position.x", page)
     end
-    -- Retain negative results as well. A missing token used to trigger a
-    -- complete recursive scan of the presentation on every frame.
-    if not fastLayout or tokens == nil then
+    -- With the cache, a miss is kept too (false): most screens have no
+    -- ReusableTokens, and looking for it searches the whole tree. A full pass
+    -- after a page change looks again.
+    if not layoutCache or tokens == nil then
       tokens = find(layer, "ReusableTokens", 0) or false
     end
     if tokens then nudge(tokens, "ReusableTokens", "position.x", page) end
@@ -777,13 +816,19 @@ if type(GUI) == "table" and not GUI.fitwinHooked then
     if frames == 1 then out("per-frame re-apply running (" .. screen .. ")") end
     if logTree and frames == 90 then dumpMenu(menu or find(layer, "Foreground", 0), screen) end
     live()
+    -- Leaving 16:9 ends the shortcut for good: from then on the cached
+    -- full passes run, also on the way back to 16:9, so every moved element
+    -- is put back where the game authored it.
     if untouched and math.abs(A - 16/9) >= 0.00005 then
       untouched = false
     end
-    if fastLayout and frames == 1 then
-      pcall(output, "[n7-layout] " .. screen .. (untouched and " native" or " cached"))
+    -- One line per menu screen, which the host logs even with the layout log
+    -- off: native = loaded at 16:9, cached = replaying recorded moves.
+    if layoutCache and frames == 1 then
+      pcall(output, "[menu-layout-cache] " .. screen .. (untouched and " native" or " cached"))
     end
     for i = 1, #hudItems do pcall(applyHud, hudItems[i]) end
+    -- A pass that failed half way never becomes the plan.
     if not pcall(fixMenus) then recording, plan = nil, nil end
   end
   out("hooked GUI.onUpdate (" .. screen .. ")")
@@ -795,9 +840,9 @@ end
 inline std::string BuildScript(float aspect, bool move_hud, bool log_tree) {
   char header[160];
   std::snprintf(header, sizeof(header),
-                "local A, dx, moveHud, logTree, fastLayout = %.4f, %.4f, %s, %s, %s",
+                "local A, dx, moveHud, logTree, layoutCache = %.4f, %.4f, %s, %s, %s",
                 aspect, 360.0 * aspect - 640.0, move_hud ? "true" : "false",
-                log_tree ? "true" : "false", FastLayout() ? "true" : "false");
+                log_tree ? "true" : "false", MenuLayoutCache() ? "true" : "false");
   return std::string(header) + kScript;
 }
 
@@ -808,13 +853,14 @@ inline void Install(rex::memory::Memory* memory) {
   if (!memory) return;
   detail::g_memory.store(memory);
   REXSYS_INFO("[fit-window] HUD edge script ready, test build {} "
-              "(fit_window_hud_to_edges = {}, layout log = {})",
+              "(fit_window_hud_to_edges = {}, layout log = {}, "
+              "menu layout cache = {})",
               detail::kBuild, REXCVAR_GET(fit_window_hud_to_edges),
-              detail::LogLayout());
+              detail::LogLayout(), detail::MenuLayoutCache());
 }
 
 // Runs the layout script in a presentation that just loaded. ctx is the
-// state right after the game's own ProcessAndProcessAndProcess21_823FE988.
+// state right after the game's own GuiPresentation_RunLoadScripts_823FE988.
 inline void OnPresentationLoaded(PPCContext& ctx, uint8_t* base,
                                  uint32_t presentation) {
   rex::memory::Memory* memory = detail::g_memory.load();
@@ -870,7 +916,7 @@ inline void OnPresentationLoaded(PPCContext& ctx, uint8_t* base,
 
   ctx.r3.u64 = string_object;
   ctx.r4.u64 = presentation;
-  REX_CALL_INDIRECT_FUNC(0x823F8908);  // ProcessAndVcallAndProcess16_823F8908
+  REX_CALL_INDIRECT_FUNC(0x823F8908);  // GuiPresentation_RunLuaString_823F8908
 
   ctx.r3.u64 = string_object;
   REX_CALL_INDIRECT_FUNC(0x82214F08);  // DestructRefCounted_82214F08
@@ -885,8 +931,10 @@ inline void OnGamefaceMessage(uint32_t level, uint32_t text) {
   std::string message;
   if (!detail::ReadGuestString(text, message) || message.empty()) return;
   fable2::uievents::OnMessage(message);  // for the console's waitui / boot
-  if (detail::FastLayout() && message.rfind("[n7-layout] ", 0) == 0) {
-    REXLOG_INFO("{}", message);
+  // The cache's one line per menu screen (native or cached), logged even
+  // with the layout log off so a test run can see which path ran.
+  if (detail::MenuLayoutCache() && message.rfind("[menu-layout-cache] ", 0) == 0) {
+    REXSYS_INFO("{}", message);
     return;
   }
   if (message.rfind("[fitwin-menu]", 0) == 0) {
@@ -905,10 +953,10 @@ inline void OnGamefaceMessage(uint32_t level, uint32_t text) {
 
 }  // namespace fable2::fitwindow::ui
 
-extern "C" void ProcessAndProcessAndProcess21_823FE988(PPCContext& ctx,
-                                                       uint8_t* base) {
+extern "C" void GuiPresentation_RunLoadScripts_823FE988(PPCContext& ctx,
+                                                        uint8_t* base) {
   const uint32_t presentation = ctx.r4.u32;
-  __imp__ProcessAndProcessAndProcess21_823FE988(ctx, base);
+  __imp__GuiPresentation_RunLoadScripts_823FE988(ctx, base);
   fable2::fitwindow::ui::OnPresentationLoaded(ctx, base, presentation);
 }
 
